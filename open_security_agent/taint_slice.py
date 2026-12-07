@@ -463,7 +463,9 @@ JS_SINKS = (
     ("sql-injection", re.compile(r"\b(?:sequelize|db|knex|connection|pool|client|models\.sequelize)\.(?:query|raw|execute)\s*\(|\.\$queryRawUnsafe\s*\(|\.\$executeRawUnsafe\s*\(")),
     ("nosql-injection", re.compile(r"\.(?:find|findOne|findOneAndUpdate|findOneAndDelete|updateOne|updateMany|deleteOne|deleteMany|countDocuments|where)\s*\(")),
     ("ldap-injection", re.compile(r"(?:ldap|client|conn|connection)\.(?:search|searchAsync|bind)\s*\(")),
-    ("command-injection", re.compile(r"\b(?:child_process\.)?(?:exec|execSync)\s*\(")),
+    ("command-injection", re.compile(r"\b(?:child_process\.)?(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\("
+                                     r"|\bexeca(?:Command)?\s*\("
+                                     r"|(?<![\w$.])\$\s*\(")),
     ("code-injection", re.compile(r"(?<![\w.])eval\s*\(|\bnew\s+Function\s*\(|\bvm\.(?:runInNewContext|runInThisContext|runInContext)\s*\(")),
     ("path-traversal", re.compile(r"\bfs\.(?:readFile|readFileSync|writeFile|writeFileSync|createReadStream|createWriteStream|unlink|unlinkSync|readdir)\s*\(|\bres\.(?:sendFile|download)\s*\(")),
     ("ssrf", re.compile(r"\b(?:axios(?:\.(?:get|post|put|request))?|fetch|got|needle|request(?:\.get|\.post)?|http\.get|https\.get)\s*\(")),
@@ -611,6 +613,11 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
             args = _balanced_args(text, match.end() - 1)
             if args is None:
                 continue
+            if category == "command-injection" and re.search(
+                    r"\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(", match.group(0)):
+                # spawn/execFile are safe with an argument array; only shell: true runs a shell.
+                if not re.search(r"\bshell\s*:\s*true\b", args):
+                    continue
             sink_spans.append((match.start(), match.end()))
             line = base_line + text.count("\n", 0, match.start())
             is_vm = category == "code-injection" and "vm." in match.group(0)
