@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from open_security_agent import crypto_inventory, crypto_misuse, manifests
+from open_security_agent import crypto_inventory, crypto_misuse, manifests, review
 from open_security_agent.inputs import _final_path, read_scoped
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,6 +158,60 @@ class ManifestDirectoryTest(unittest.TestCase):
     def test_scope_must_be_a_real_directory(self):
         with self.assertRaises(ValueError):
             manifests.review_directory(ROOT / "README.md")
+
+
+class ImageDigestRuleTest(unittest.TestCase):
+    def pod(self, *images):
+        return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web"},
+                "spec": {"containers": [{"name": f"c{index}", "image": image}
+                                        for index, image in enumerate(images)]}}
+
+    def rule_rows(self, pod, **kwargs):
+        report = review.audit(json.dumps(pod).encode(), **kwargs)
+        return [row for row in report["observations"] if row["rule"] == review.IMAGE_DIGEST_RULE]
+
+    def test_rule_is_opt_in(self):
+        self.assertEqual(self.rule_rows(self.pod("app:1")), [])
+        rows = self.rule_rows(self.pod("app:1"), image_digests=True)
+        self.assertEqual([row["state"] for row in rows], ["review"])
+        self.assertEqual(rows[0]["at"], "/spec/containers/0/image")
+
+    def test_tag_bare_name_and_port_registry_are_flagged(self):
+        pod = self.pod("app:1", "app", "host:5000/name:tag")
+        rows = self.rule_rows(pod, image_digests=True)
+        self.assertEqual([row["state"] for row in rows], ["review", "review", "review"])
+        self.assertEqual([row["observed"] for row in rows], ["app:1", "app", "name:tag"])
+
+    def test_digest_pin_passes(self):
+        digest = "a" * 64
+        rows = self.rule_rows(self.pod(f"app@sha256:{digest}"), image_digests=True)
+        self.assertEqual([row["state"] for row in rows], ["pass"])
+
+    def test_credentials_and_registry_are_not_observed(self):
+        rows = self.rule_rows(self.pod("user:secret@registry.example:5000/team/app:1"), image_digests=True)
+        self.assertEqual(rows[0]["observed"], "team/app:1")
+        self.assertNotIn("secret", json.dumps(rows))
+        self.assertNotIn("registry.example", json.dumps(rows))
+
+    def test_init_and_ephemeral_containers_are_checked(self):
+        pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web"}, "spec": {
+            "containers": [{"name": "app", "image": "app@sha256:" + "b" * 64}],
+            "initContainers": [{"name": "init", "image": "init:1"}],
+            "ephemeralContainers": [{"name": "debug", "image": "debug"}],
+        }}
+        rows = self.rule_rows(pod, image_digests=True)
+        self.assertEqual([row["state"] for row in rows], ["pass", "review", "review"])
+        self.assertTrue(rows[1]["at"].startswith("/spec/initContainers/0/image"))
+
+    def test_directory_review_reports_the_rule_when_asked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pod.json").write_text(json.dumps(self.pod("app:1")))
+            plain = manifests.review_directory(root)
+            opted = manifests.review_directory(root, image_digests=True)
+        self.assertNotIn(review.IMAGE_DIGEST_RULE, plain["by_rule"])
+        self.assertEqual(opted["by_rule"][review.IMAGE_DIGEST_RULE], {"pass": 0, "review": 1})
+        self.assertTrue(opted["image_digests"])
 
 
 class WindowsHandleTest(unittest.TestCase):

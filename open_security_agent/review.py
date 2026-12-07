@@ -17,6 +17,11 @@ VOLUME_TYPES = frozenset(
     {"configMap", "csi", "downwardAPI", "emptyDir", "ephemeral", "image", "persistentVolumeClaim", "projected", "secret"}
 )
 PROFILES = ("legacy", "linux-policy")
+IMAGE_DIGEST_RULE = "K17"
+DIGEST_PIN = re.compile(r"@sha256:[0-9a-fA-F]{64}\Z")
+IMAGE_DIGEST_GUIDANCE = (
+    "Pin the image by digest (image@sha256:<64 hex>) so a retest compares the same artifact."
+)
 TEMPLATES = {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"}
 META_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}\Z")
 RBAC_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,252}\Z")
@@ -67,6 +72,30 @@ def array(value):
     if not isinstance(value, list):
         raise ValueError("Expected a JSON array")
     return value
+
+
+def sanitized_image(image):
+    """The image without registry credentials or the registry host.
+
+    A reference such as ``user:pass@registry.example:5000/team/app:1`` keeps only
+    ``team/app:1``: the report must not carry a credential or a full URL.
+    """
+    reference = image.strip()
+    if "@" in reference and not DIGEST_PIN.search(reference):
+        reference = reference.rsplit("@", 1)[-1]
+    head, separator, tail = reference.partition("/")
+    if separator and ("." in head or ":" in head or head == "localhost"):
+        reference = tail
+    return reference[:120] if reference else "unset"
+
+
+def image_digest_result(rows, resource, container_path, container):
+    """Opt-in K17: an image referenced by a mutable tag instead of a digest."""
+    image = container.get("image")
+    if not isinstance(image, str) or not image.strip():
+        return
+    policy_result(rows, resource, IMAGE_DIGEST_RULE, container_path + "/image",
+                  bool(DIGEST_PIN.search(image)), IMAGE_DIGEST_GUIDANCE, sanitized_image(image))
 
 
 def _seccomp_observed(value):
@@ -253,7 +282,7 @@ def _volume_keys(volume):
     return sorted(k if SAFE_KEY.fullmatch(k) else "custom" for k in (set(mapping(volume)) - {"name"}))
 
 
-def audit(raw, profile="legacy"):
+def audit(raw, profile="legacy", *, image_digests=False):
     if profile not in PROFILES:
         raise ValueError("Unsupported Kubernetes review profile")
     try:
@@ -332,10 +361,14 @@ def audit(raw, profile="legacy"):
             if profile == "linux-policy":
                 additional_container_checks(rows, prefix, locator, security, pointer + "/securityContext",
                                             pod_security, container, container_path)
+            if image_digests:
+                image_digest_result(rows, prefix, container_path, container)
     report = {"format": "open_security_agent.review/1", "resource": resource,
               "input_sha256": hashlib.sha256(raw).hexdigest(), "source": SOURCE, "observations": rows}
     if profile != "legacy":
         report["profile"] = profile
+    if image_digests:
+        report["image_digests"] = True
     return report
 
 

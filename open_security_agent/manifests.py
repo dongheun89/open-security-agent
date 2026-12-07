@@ -44,17 +44,17 @@ def _documents(raw, suffix, yaml):
     return [doc for doc in yaml.safe_load_all(text) if doc is not None]
 
 
-def _review(doc, profile):
+def _review(doc, profile, image_digests=False):
     raw = json.dumps(doc, default=str).encode("utf-8")
     kind = doc.get("kind")
     if kind in WORKLOADS:
-        return review.audit(raw, profile)
+        return review.audit(raw, profile, image_digests=image_digests)
     if kind in CLUSTER:
         return review.audit_cluster(raw)
     return None
 
 
-def review_directory(scope, *, profile="linux-policy"):
+def review_directory(scope, *, profile="linux-policy", image_digests=False):
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
@@ -109,7 +109,7 @@ def review_directory(scope, *, profile="linux-policy"):
                 kubernetes = True
                 kind = doc["kind"]
                 try:
-                    report = _review(doc, profile)
+                    report = _review(doc, profile, image_digests)
                 except (ValueError, RecursionError):
                     rejected.append({"path": rel, "document": index})
                     continue
@@ -130,7 +130,8 @@ def review_directory(scope, *, profile="linux-policy"):
                 skipped["not-kubernetes"] += 1
     total_review = sum(c["review"] for c in by_rule.values())
     return {
-        "schema": SCHEMA, "profile": profile, "state": "needs-review",
+        "schema": SCHEMA, "profile": profile,
+        "state": "needs-review", "image_digests": image_digests,
         "manifest_sha256": hashlib.sha256("\n".join(entries).encode()).hexdigest(),
         "complete": not skipped["limit-reached"] and not skipped["yaml-needs-pyyaml"],
         "yaml_support": yaml is not None,

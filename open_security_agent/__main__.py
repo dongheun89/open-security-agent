@@ -62,12 +62,16 @@ def main():
     context.add_argument("--limit", type=int, choices=range(1, 11), default=3, metavar="1..10")
     check = commands.add_parser("review", help="review a Kubernetes JSON manifest")
     check.add_argument("manifest", type=Path)
+    check.add_argument("--image-digests", action="store_true",
+                       help="also flag container images pinned by tag instead of sha256 digest")
     check.add_argument("--profile", choices=PROFILES, default="legacy")
     policy = commands.add_parser("retest-manifests", help="evaluate two Linux workload declarations")
     policy.add_argument("before")
     policy.add_argument("after")
     policy.add_argument("--scope", type=Path, required=True)
     bulk = commands.add_parser("review-manifests", help="review every Kubernetes JSON or YAML object in a scoped directory")
+    bulk.add_argument("--image-digests", action="store_true",
+                      help="also flag container images pinned by tag instead of sha256 digest")
     bulk.add_argument("--scope", type=Path, required=True)
     bulk.add_argument("--profile", choices=PROFILES, default="linux-policy")
     cluster = commands.add_parser("review-cluster", help="review Kubernetes RBAC, Service, Secret, NetworkPolicy, or List JSON")
@@ -400,9 +404,11 @@ def main():
     elif args.command == "replay-demo":
         data = replay_demo()
     elif args.command == "review":
-        data = audit(read_bounded(args.manifest), args.profile)
+        data = audit(read_bounded(args.manifest), args.profile,
+                     image_digests=args.image_digests)
     elif args.command == "review-manifests":
-        data = manifests.review_directory(args.scope, profile=args.profile)
+        data = manifests.review_directory(args.scope, profile=args.profile,
+                                          image_digests=args.image_digests)
         if not data["complete"]:
             print("Incomplete review: " + ", ".join(f"{k}={v}" for k, v in data["files_skipped"].items())
                   + ". Install the yaml extra to read YAML: pip install \"open-security-agent[yaml]\".",
