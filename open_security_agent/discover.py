@@ -82,6 +82,18 @@ FRAMEWORK_PATTERNS = (
     ("nestjs", re.compile(r"['\"]@nestjs/")),
     ("mcp-or-llm", re.compile(r"\b(?:FastMCP|MCPServer|McpServer|openai|anthropic|langchain|langgraph)\b")),
     ("kubernetes", re.compile(r"^\s*apiVersion:\s*(?:v1|apps/v1|batch/v1|rbac\.authorization\.k8s\.io/v1|networking\.k8s\.io/v1)\b")),
+    # Manifest lines (pom.xml, build.gradle, Gemfile, composer.json, go.mod, Cargo.toml) match as well as source text.
+    ("spring-boot", re.compile(r"\borg\.springframework\.boot\b|@SpringBootApplication\b")),
+    ("rails", re.compile(r"\bRails\.application\b|^\s*gem\s+['\"]rails['\"]")),
+    ("laravel", re.compile(r"\bIlluminate\\|\"laravel/framework\"")),
+    ("gin", re.compile(r"\bgithub\.com/gin-gonic/gin\b")),
+    ("axum", re.compile(r"\baxum::Router\b|^\s*axum\s*=")),
+)
+
+# Framework entry files identified by path rather than by content.
+FRAMEWORK_PATHS = (
+    ("config/routes.rb", "rails"),
+    ("routes/web.php", "laravel"),
 )
 
 ENTRY_PATTERNS = (
@@ -217,6 +229,9 @@ def discover_repository(scope, *, max_files=MAX_FILES):
             lower_name = filename.lower()
             if lower_name in MANIFEST_STACKS:
                 stacks.update(MANIFEST_STACKS[lower_name])
+            for framework_path, framework in FRAMEWORK_PATHS:
+                if safe_rel == framework_path or safe_rel.endswith("/" + framework_path):
+                    stacks.add(framework)
             if suffix in EXT_STACKS:
                 stacks.add(EXT_STACKS[suffix])
             if safe_rel.startswith(".github/workflows/") and suffix in (".yml", ".yaml"):
