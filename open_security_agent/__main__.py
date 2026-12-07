@@ -15,6 +15,7 @@ from . import (
 )
 from .inputs import read_bounded, read_scoped
 from .aws import triage_aws
+from .bandit import triage_bandit
 from .review import PROFILES, audit, audit_cluster, compare, retest_cluster_manifests, retest_manifests
 from .replay import demo as replay_demo
 from .sarif import triage
@@ -80,6 +81,8 @@ def main():
     sarif.add_argument("report", type=Path)
     aws = commands.add_parser("aws-findings", help="triage an existing IAM Access Analyzer JSON report")
     aws.add_argument("report", type=Path)
+    bandit = commands.add_parser("bandit-findings", help="triage an existing `bandit -f json` report")
+    bandit.add_argument("report", type=Path)
     diff = commands.add_parser("compare", help="compare checkpoints for the same resource")
     diff.add_argument("before", type=Path)
     diff.add_argument("after", type=Path)
@@ -417,6 +420,8 @@ def main():
         data = triage(read_bounded(args.report))
     elif args.command == "aws-findings":
         data = triage_aws(read_bounded(args.report))
+    elif args.command == "bandit-findings":
+        data = triage_bandit(read_bounded(args.report))
     elif args.command == "compare":
         data = compare(*(finding.parse(read_bounded(p)) for p in (args.before, args.after)))
     else:
