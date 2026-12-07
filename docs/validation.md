@@ -13,7 +13,7 @@
 | Cited retrieval | Fifteen English cases verify exact and partial results, citation locators, domain restrictions, and abstention on irrelevant or underspecified input. A tampered source cannot be returned. |
 | SOC telemetry | Tests cover both source formats, the digest and line trail, timestamp conversion, non-alert counts, field minimization, and scoped file access. |
 | MCP stdio | CI runs the same resource and tool round-trip against SDK 1.29.0 and SDK 2.3.0. |
-| Manifest retest | `python -m open_security_agent retest-manifests before/pod.json after/pod.json --scope examples` applies the 16-rule Linux policy profile to both inputs. The tests verify before/after hashes, matched observations, namespace or identity mismatches, scoped file reads, and data minimization. |
+| Manifest retest | `python -m open_security_agent retest-manifests before/pod.json after/pod.json --scope examples` applies the 16-rule Linux policy profile to both inputs. The tests verify before/after hashes, matched observations, namespace or identity mismatches, scoped file reads, and data minimization. Before/after hashes and `input_sha256` cover the bytes of the file the operator named, including a YAML manifest that is normalized for the checks. |
 | Gitleaks | CI runs the actual 8.30.0 binary on an inert fixture with a synthetic secret and on its clean counterpart. The test checks the redacted, normalized output and the evidence hash. |
 | Report normalization | `python evaluation/evidence_benchmark.py` covers duplicate handling and source traceability on synthetic scanner outputs. |
 | Retrieval latency | `python evaluation/benchmark.py` repeats the labeled queries against warm local SQLite. [Results](../evaluation/results.json) |
