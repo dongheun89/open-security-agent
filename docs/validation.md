@@ -59,3 +59,36 @@ python evaluation/owasp_crypto_benchmark.py /tmp/osa-benchmark-java --check eval
 ```
 
 The script reads immutable blobs by commit, so working-tree edits cannot affect scores. It neither builds nor runs the Java application. The counts characterize candidate selection for two categories of one historical Java corpus. They do not measure post-quantum resilience, production vulnerability prevalence or competing agents. A fair product comparison still needs the same inputs, scope, resource budget, model and independent labels for each participant.
+
+## Secret scanner benchmark
+
+The secret-scan path is measured against Gitleaks' own test fixtures, pinned to
+upstream commit `6eaad039603a4de39fddd1cf5f727391efe9974e` (v8.30.0), matching the
+scanner version required by `open_security_agent/secret_scan.py`.
+
+Run it with:
+
+    git clone https://github.com/gitleaks/gitleaks.git /tmp/gitleaks
+    git -C /tmp/gitleaks checkout 6eaad039603a4de39fddd1cf5f727391efe9974e
+    python evaluation/secrets_benchmark.py /tmp/gitleaks
+
+The committed baseline is evaluation/baselines/secrets.json. To check against the baseline, run:
+
+  python evaluation/secrets_benchmark.py /tmp/gitleaks --gitleaks <path-to-gitleaks> --check evaluation/baselines/secrets.json
+
+### Methodology and limits
+
+- 214 fixtures are scanned. Each file is passed through `secret_scan.scan()`, which
+  invokes the pinned Gitleaks 8.30.0 binary and returns only rule IDs, paths and counts.
+  **No secret values are printed or stored.**
+- 13 fixtures yield at least one finding; 139 are text files with zero findings.
+- 62 fixtures are reported as unsupported with the message
+  `"Gitleaks accepts one text file of at most 256 KiB"`. These are binary, archive
+  (`.tar`, `.zip`, `.gz`, `.xz`, `.zst`, `.7z`) or otherwise non-text fixtures that the
+  scanner rejects by design. They count as *unsupported*, not as misses.
+- Symlinked fixtures are skipped by the scanner (`O_NOFOLLOW`).
+- The 139 zero-finding text fixtures are **not yet compared** against Gitleaks'
+  expected results, so this baseline measures *stability and reproducibility*, not
+  recall. A follow-up should derive expected positives from Gitleaks' own assertions
+  to distinguish clean files from misses.
+- `--check` exits non-zero if any fixture's findings change, catching regressions.
