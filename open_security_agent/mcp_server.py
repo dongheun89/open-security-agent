@@ -11,7 +11,7 @@ else:
     from mcp.server import MCPServer
 
 from open_security_agent import (
-    assess as static_assess, assessment, authz_replay, coverage as review_coverage,
+    agent_config as agent_configuration, assess as static_assess, assessment, authz_replay, coverage as review_coverage,
     crypto_evidence, crypto_inventory as crypto, finding, findings_ledger, public_response,
     review, route_audit as route_auditor, sigma_check as sigma_validator, soc_fusion,
     taint_slice as taint_slicer, telemetry,
@@ -259,6 +259,20 @@ def route_audit(files: dict[str, str]) -> dict[str, Any]:
     temp, root = _with_temp_files(files)
     try:
         return route_auditor.audit_routes(root)
+    finally:
+        temp.cleanup()
+
+
+@app.tool(structured_output=True)
+def agent_config_review(files: dict[str, str], baseline_json: str | None = None) -> dict[str, Any]:
+    """Parse supplied agent hooks, permissions and MCP server configs (e.g. `.claude/settings.json`, `.mcp.json`)
+    and review them without running anything. A baseline report lists hooks and servers changed since."""
+    if baseline_json is not None and len(baseline_json) > 1024 * 1024:
+        raise ValueError("Baseline exceeds 1 MiB")
+    baseline = finding.parse(baseline_json.encode("utf-8")) if baseline_json else None
+    temp, root = _with_temp_files(files)
+    try:
+        return agent_configuration.audit_agent_config(root, baseline=baseline)
     finally:
         temp.cleanup()
 

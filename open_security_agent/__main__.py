@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import (
-    assess, assessment, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
+    agent_config, assess, assessment, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
     final_report, finding, findings_ledger, html_reports, installer, manifests, pqc_readiness,
     public_response, route_audit, secret_scan, sigma_check, skill_audit, soc_fusion, taint_slice, telemetry,
 )
@@ -172,6 +172,9 @@ def main():
     vfind.add_argument("--scope", type=Path, required=True)
     sk = commands.add_parser("skill-audit", help="audit AI skills, plugins, and MCP configs in a scoped directory")
     sk.add_argument("--scope", type=Path, required=True)
+    ac = commands.add_parser("agent-config", help="parse agent hooks, permissions and MCP servers and review them")
+    ac.add_argument("--scope", type=Path, required=True)
+    ac.add_argument("--baseline", type=Path, help="earlier agent-config report; lists hooks and servers changed since")
     ra = commands.add_parser("route-audit", help="extract a route table and report neighbour-difference auth gaps")
     ra.add_argument("--scope", type=Path, required=True)
     ra.add_argument("--max-files", type=int, default=route_audit.MAX_FILES)
@@ -186,6 +189,8 @@ def main():
     asm.add_argument("--scanner", action="append", default=[], metavar="TOOL=FILE",
                      help=f"also import a scanner export ({', '.join(assess.SCANNERS)}); repeatable")
     asm.add_argument("--lang", choices=("en", "pt"), default="en")
+    asm.add_argument("--exceptions", type=Path, help="exceptions@1 file of accepted risks (owner, reason, expiry)")
+    asm.add_argument("--as-of", help="date the exceptions are checked against (YYYY-MM-DD, default today)")
     frep = commands.add_parser("findings-report", help="render the HTML findings report from an assessment.json")
     frep.add_argument("assessment", type=Path)
     frep.add_argument("--out", type=Path, required=True)
@@ -350,6 +355,9 @@ def main():
         data = findings_ledger.validate_findings(read_scoped(args.scope, args.findings), artifacts, as_of=args.as_of)
     elif args.command == "skill-audit":
         data = skill_audit.audit_skills_directory(args.scope)
+    elif args.command == "agent-config":
+        baseline = finding.parse(read_bounded(args.baseline)) if args.baseline else None
+        data = agent_config.audit_agent_config(args.scope, baseline=baseline)
     elif args.command == "route-audit":
         data = route_audit.audit_routes(args.scope, max_files=args.max_files)
     elif args.command == "assess":
@@ -362,7 +370,9 @@ def main():
             if not sep or not path:
                 parser.error("--scanner expects TOOL=FILE")
             exports.append((tool, read_bounded(Path(path))))
-        report = assess.assess(args.scope, name=args.name, revision=args.revision, scanner_exports=exports)
+        accepted = finding.parse(read_bounded(args.exceptions)) if args.exceptions else None
+        report = assess.assess(args.scope, name=args.name, revision=args.revision, scanner_exports=exports,
+                               exceptions=accepted, as_of=args.as_of)
         out.mkdir(parents=True, exist_ok=True)
         _write(out / "assessment.json", json.dumps(report, indent=2, ensure_ascii=False))
         _write(out / "findings-report.html", html_reports.findings_report(report, args.lang))

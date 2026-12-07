@@ -18,6 +18,7 @@ TEXT = {
         "actionable": "Findings to act on", "high_plus": "Critical and high", "files_affected": "Files affected",
         "files_scanned": "Files analysed", "pqc": "Post-quantum migration items",
         "severity_mix": "How serious they are", "fix_first": "Fix these first",
+        "accepted_risk": "Accepted risk", "accepted_until": "Accepted risk until", "exception_expired": "Exception expired",
         "by_category": "What was found", "category": "Type", "count": "Count", "severity": "Severity",
         "meaning": "What it means", "how_to_fix": "How to fix", "top_files": "Files with the most findings",
         "coverage": "What was analysed", "analyzer": "Analyzer", "complete": "Complete", "yes": "yes", "no": "no",
@@ -48,6 +49,7 @@ TEXT = {
         "actionable": "Achados para corrigir", "high_plus": "Críticos e altos", "files_affected": "Arquivos afetados",
         "files_scanned": "Arquivos analisados", "pqc": "Itens de migração pós-quântica",
         "severity_mix": "Gravidade", "fix_first": "Corrija primeiro",
+        "accepted_risk": "Risco aceito", "accepted_until": "Risco aceito até", "exception_expired": "Exceção vencida",
         "by_category": "O que foi encontrado", "category": "Tipo", "count": "Qtd.", "severity": "Gravidade",
         "meaning": "O que significa", "how_to_fix": "Como corrigir", "top_files": "Arquivos com mais achados",
         "coverage": "O que foi analisado", "analyzer": "Analisador", "complete": "Completo", "yes": "sim", "no": "não",
@@ -196,6 +198,26 @@ CATALOG = {
          "Review the file before installing it; pin versions and remove the risky step."),
         ("Skill ou plugin de IA arriscado", "Uma skill, regra ou config MCP contém um padrão como baixar-e-executar ou instruções escondidas.",
          "Revise o arquivo antes de instalar; fixe versões e remova o passo arriscado.")),
+    "agent-hook-risk": (
+        ("Risky agent hook", "A hook that runs on every agent event downloads code, hides its program inline or encoded, or points at a missing script.",
+         "Move the hook's logic into a reviewed script file in the repository and pin anything it installs."),
+        ("Hook de agente arriscado", "Um hook que roda a cada evento do agente baixa código, esconde o programa inline ou codificado, ou aponta para um script inexistente.",
+         "Leve a lógica do hook para um script revisado no repositório e fixe a versão do que ele instala.")),
+    "agent-permission-risk": (
+        ("Agent permissions too broad", "The agent configuration skips approval prompts, pre-approves unscoped tools or secret files, or redirects the model API.",
+         "Scope allow rules to specific commands and paths, deny credential files, and keep API endpoints out of shared settings."),
+        ("Permissões do agente amplas demais", "A configuração do agente pula as confirmações, pré-aprova ferramentas sem escopo ou arquivos secretos, ou redireciona a API do modelo.",
+         "Restrinja as regras de allow a comandos e caminhos específicos, negue arquivos de credenciais e tire endpoints de API das configs compartilhadas.")),
+    "mcp-server-risk": (
+        ("Risky MCP server definition", "An MCP server starts from a package with no fixed version, runs downloaded code, or talks over plain HTTP.",
+         "Pin an exact package version or image digest and use HTTPS for remote servers."),
+        ("Servidor MCP arriscado", "Um servidor MCP sobe a partir de pacote sem versão fixa, roda código baixado ou conversa por HTTP sem criptografia.",
+         "Fixe a versão exata do pacote ou o digest da imagem e use HTTPS em servidores remotos.")),
+    "agent-config-secret": (
+        ("Credential in agent configuration", "A token, key or password is written directly into an agent or MCP configuration file.",
+         "Reference an environment variable or secret store instead, and rotate the exposed credential."),
+        ("Credencial na configuração do agente", "Um token, chave ou senha está escrito direto num arquivo de configuração de agente ou MCP.",
+         "Use uma variável de ambiente ou cofre de segredos e troque a credencial exposta.")),
     "detection-rule-quality": (
         ("Detection rule needs work", "A Sigma detection rule is missing metadata or has a condition that may not match as intended.",
          "Follow the check's guidance and validate the rule against sample logs."),
@@ -354,13 +376,14 @@ def findings_report(assessment, lang="en"):
     s = assessment["summary"]
     sev = s["by_severity"]
     findings = assessment["findings"]
-    actionable = [f for f in findings if f["severity"] != "info"]
+    actionable = [f for f in findings if f["severity"] != "info" and f.get("exception", {}).get("state") != "active"]
     meta = [f'<span>{escape(t["generated"])}: <b>{escape(_when(assessment["generated_at"]))}</b></span>',
             f'<span>{escape(t["version"])}: <b>{escape(assessment["tool_version"])}</b></span>']
     body = [_header(t["findings_title"], "", assessment["target"], lang, meta)]
     body.append('<div class="stats">' + _stat(s["actionable"], t["actionable"], hero=True)
                 + _stat(sev["critical"] + sev["high"], t["high_plus"]) + _stat(s["files_with_findings"], t["files_affected"])
-                + _stat(len(assessment.get("files", {})), t["files_scanned"]) + _stat(sev["info"], t["pqc"]) + "</div>")
+                + _stat(len(assessment.get("files", {})), t["files_scanned"]) + _stat(sev["info"], t["pqc"])
+                + (_stat(s["accepted_risk"], t["accepted_risk"]) if s.get("accepted_risk") else "") + "</div>")
     body.append(f'<h2>{escape(t["severity_mix"])}</h2>' + _severity_bar(sev, t))
 
     categories = {}
@@ -409,7 +432,15 @@ def findings_report(assessment, lang="en"):
     body.append(f'<h2>{escape(t["coverage"])}</h2><div class="card"><table><thead><tr><th>{escape(t["analyzer"])}</th>'
                 f'<th class="num">{escape(t["files_scanned"])}</th><th class="num">{escape(t["count"])}</th>'
                 f'<th>{escape(t["complete"])}</th></tr></thead><tbody>{rows}</tbody></table></div>')
-    body.append(f'<h2>{escape(t["all_findings"])}</h2>' + _grouped(findings, t, lang))
+    def exception_badge(item):
+        exception = item.get("exception")
+        if not exception:
+            return ""
+        label = t["accepted_until"] if exception["state"] == "active" else t["exception_expired"]
+        owner = f' · {escape(exception["owner"])}' if exception.get("owner") else ""
+        return f' <span class="chip ghost">{escape(label)} {escape(exception["expires"])}{owner}</span>'
+
+    body.append(f'<h2>{escape(t["all_findings"])}</h2>' + _grouped(findings, t, lang, badge=exception_badge))
     body.append(f'<div class="foot">{escape(t["basis"])}</div>')
     return _page(t["findings_title"], lang, "".join(body))
 

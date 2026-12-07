@@ -2,15 +2,15 @@
   "profile": "warm FTS only, one process, top 3, 20 repetitions",
   "python": "3.13.15",
   "sqlite": "3.50.4",
-  "index_bytes": 1400832,
-  "queries_timed": 2040,
-  "positive": 99,
-  "top1": 99,
-  "top3": 99,
+  "index_bytes": 1417216,
+  "queries_timed": 2060,
+  "positive": 100,
+  "top1": 100,
+  "top3": 100,
   "negative": 3,
   "empty_as_expected": 3,
-  "median_ms": 0.07,
-  "p95_ms": 0.114,
+  "median_ms": 0.149,
+  "p95_ms": 0.245,
   "results": {
     "TNS listener": [
       "networking-oracle-listener"
@@ -366,13 +366,16 @@
     ],
     "using reference corpora checklist review": [
       "offensive-reference-corpora"
+    ],
+    "agent harness hooks permissions MCP servers": [
+      "ai-agent-harness-configuration"
     ]
   },
   "cited_retrieval": {
     "profile": "Warm cited retrieval, limit 3, includes article reads and SHA-256 verification",
     "queries_timed": 300,
-    "median_ms": 0.453,
-    "p95_ms": 0.962,
+    "median_ms": 1.012,
+    "p95_ms": 2.26,
     "positive": 11,
     "strict_top1": 4,
     "cited_top1": 11,

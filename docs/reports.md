@@ -40,6 +40,7 @@ To include results from scanners you already run, pass their exports: `--scanner
 | `crypto-inventory` | Private keys in the repository, disabled TLS checks, unsafe JWT settings, weak keys and algorithms, and cryptography that needs a post-quantum migration. |
 | `review-manifests` | Kubernetes workloads and cluster objects (privileged containers, root users, wildcard RBAC, exposed Secrets). |
 | `skill-audit` | AI-agent skills, rules and MCP configuration only (`.claude`, `.cursor`, `skills/`, `AGENTS.md`, `mcp.json`, …): download-and-run steps, hidden instructions, unpinned launchers. |
+| `agent-config` | Agent hooks, permission rules and MCP server definitions parsed as data (Claude, Cursor, VS Code, Gemini, OpenCode, Codex). In a file it parses, its structural rules replace `skill-audit`'s line patterns, so one hook is not counted twice. Credentials are named by key, never by value. |
 | `sigma-check` | Sigma detection rules, when the repository has any. |
 | `discover` | The technology stack, shown in the report header. |
 
@@ -67,3 +68,20 @@ Locations (relative path and line), types, severity, CWE, counts and fix guidanc
 ## Limits
 
 The analyzers read source code; they do not run it. A finding is a candidate with a location to review, not proof that an attack succeeds against the deployed system, and an empty report does not prove the software is safe. The [static benchmark](case-studies/static-access-control-and-taint.md) lists what the analyzers find and miss on public applications. Confirm each finding at its location and cover the fix with a regression test.
+
+## Accepted risk
+
+When the owner decides not to fix a finding now, record the decision instead of hiding the finding. An exceptions file names each finding by its ID, or one category in one file, with an owner, a reason and an expiry no more than a year away:
+
+```json
+{
+  "schema": "open-security-agent/exceptions@1",
+  "exceptions": [
+    {"finding": "3f9c0a1b2d4e5f607182", "owner": "platform-team", "ticket": "SEC-412",
+     "reason": "Internal mirror pins this package; removal tracked in SEC-412", "expires": "2027-03-31"}
+  ]
+}
+```
+
+Run `assess --exceptions exceptions.json`. An excepted finding stays in the findings report with an *Accepted risk until* label, leaves *Findings to act on* and is shown in its own counter. When the date passes it counts again. An exception for a whole category with no file is refused, and an exception that matches no current finding is listed as stale. The fixes report never counts an accepted finding as fixed.
+

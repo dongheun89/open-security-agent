@@ -8,8 +8,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (__version__, crypto_inventory, discover, finding, manifests, route_audit, sigma_check,
-               skill_audit, taint_slice)
+from . import (__version__, agent_config, crypto_inventory, discover, finding, manifests, route_audit,
+               risk_exceptions, sigma_check, skill_audit, taint_slice)
 from .inputs import is_link, read_bounded, read_scoped
 
 SCHEMA = "open-security-agent/assessment@1"
@@ -146,12 +146,29 @@ def _manifests(collector, report):
                         "guidance": row.get("guidance")})
 
 
-def _skills(collector, report):
+# In a configuration file agent-config has parsed, its structural rules replace these line patterns.
+STRUCTURALLY_REVIEWED = frozenset({
+    "curl-pipe-shell", "powershell-cradle-or-encoded", "process-substitution-exec", "encoded-payload-exec",
+    "unpinned-remote-runner", "staged-download-and-exec", "secret-env-harvest",
+})
+
+
+def _skills(collector, report, parsed=frozenset()):
     for f in report["findings"]:
+        if f["path"] in parsed and f["signal"] in STRUCTURALLY_REVIEWED:
+            continue
         collector.add(
             "skill-audit", "agent-skill-supply-chain", f["severity"], (f["path"], f["signal"]),
             cwe=f["cwe"], path=f["path"], line=f["line"], title_detail=None,
             detail={"signal": f["signal"], "guidance": f["guidance"]})
+
+
+def _agent_config(collector, report):
+    for f in report["findings"]:
+        collector.add(
+            "agent-config", f["category"], f["severity"], (f["path"], f["rule"], f["key"]),
+            cwe=f["cwe"], path=f["path"], line=f["line"], title_detail=f["subject"],
+            detail={"rule": f["rule"], "guidance": f["guidance"]})
 
 
 def _sigma(collector, report):
@@ -173,8 +190,13 @@ def _scanner(collector, tool, report):
             detail={"rule": f.get("rule"), "component": f.get("component") or None})
 
 
-def assess(scope, *, name=None, revision=None, scanner_exports=()):
-    """Run the static analyzers on `scope` and return one normalized assessment."""
+def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None):
+    """Run the static analyzers on `scope` and return one normalized assessment.
+
+    `exceptions` is an `exceptions@1` document of accepted risks; matching findings stay listed but leave
+    the actionable count while their exception is active.
+    """
+    entries = risk_exceptions.load(exceptions, as_of=as_of) if exceptions is not None else None
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
@@ -199,11 +221,15 @@ def assess(scope, *, name=None, revision=None, scanner_exports=()):
     k8s = manifests.review_directory(root)
     record("review-manifests", k8s, "files_read")
     _manifests(collector, k8s)
+    harness = agent_config.audit_agent_config(root)
+    if harness["files_scanned"] or harness["files_skipped"]:
+        record("agent-config", harness)
+        _agent_config(collector, harness)
     agent_paths = _agent_config_paths(root)
     skills = skill_audit.audit_skills_directory(root, only=agent_paths) if agent_paths else None
     if skills is not None:
         record("skill-audit", skills)
-        _skills(collector, skills)
+        _skills(collector, skills, parsed={f["path"] for f in harness["files"]})
     sigma = sigma_check.validate_sigma_directory(root)
     if sigma["rules_checked"]:
         # Other YAML in an application (CI files, templates) is not a Sigma rule; only the file limit makes it incomplete.
@@ -221,7 +247,8 @@ def assess(scope, *, name=None, revision=None, scanner_exports=()):
     files, manifest_truncated = _file_manifest(root)
     severity_order = {s: i for i, s in enumerate(SEVERITIES)}
     collector.findings.sort(key=lambda f: (severity_order[f["severity"]], f["category"], f["path"] or "", f["line"] or 0))
-    return {
+    exception_block = risk_exceptions.apply(collector.findings, entries, as_of=as_of) if entries is not None else None
+    result = {
         "schema": SCHEMA,
         "tool_version": __version__,
         "target": {"name": name or root.resolve().name, "revision": revision, "stacks": profile["stacks"]},
@@ -234,6 +261,9 @@ def assess(scope, *, name=None, revision=None, scanner_exports=()):
         "basis": "Static analysis of the declared directory. Findings are review candidates with a location; "
                  "they do not prove that an attack succeeds against a running system.",
     }
+    if exception_block is not None:
+        result["exceptions"] = exception_block
+    return result
 
 
 AGENT_DIRS = (".agents", ".ai", ".claude", ".claude-plugin", ".codeium", ".codex", ".continue", ".cursor", ".cursor-plugin",
@@ -254,12 +284,14 @@ def summarize(findings):
         by_severity[f["severity"]] += 1
         by_category[f["category"]] = by_category.get(f["category"], 0) + 1
         by_analyzer[f["analyzer"]] = by_analyzer.get(f["analyzer"], 0) + 1
-        if f["path"] and f["severity"] != "info":
+        if f["path"] and f["severity"] != "info" and not risk_exceptions.accepted(f):
             by_file[f["path"]] = by_file.get(f["path"], 0) + 1
-    actionable = sum(v for k, v in by_severity.items() if k != "info")
+    accepted = sum(1 for f in findings if f["severity"] != "info" and risk_exceptions.accepted(f))
+    actionable = sum(v for k, v in by_severity.items() if k != "info") - accepted
     return {
         "total": len(findings),
         "actionable": actionable,
+        "accepted_risk": accepted,
         "by_severity": by_severity,
         "by_category": dict(sorted(by_category.items(), key=lambda kv: (-kv[1], kv[0]))),
         "by_analyzer": dict(sorted(by_analyzer.items())),
@@ -324,8 +356,11 @@ def compare(before, after):
                 row[name] += 1
         return dict(sorted(table.items(), key=lambda kv: (-kv[1]["before"], kv[0])))
 
-    actionable_before = sum(1 for f in before["findings"] if f["severity"] != "info")
-    actionable_fixed = sum(1 for f in confirmed if f["severity"] != "info")
+    def actionable(items):
+        return sum(1 for f in items if f["severity"] != "info" and not risk_exceptions.accepted(f))
+
+    actionable_before = actionable(before["findings"])
+    actionable_fixed = actionable(confirmed)
     changed_files = sorted(p for p in set(before_files) | set(after_files) if before_files.get(p) != after_files.get(p))
     return {
         "schema": COMPARE_SCHEMA,
@@ -334,9 +369,10 @@ def compare(before, after):
         "before": {"generated_at": before["generated_at"], "revision": before["target"].get("revision"),
                    "total": len(before["findings"]), "actionable": actionable_before},
         "after": {"generated_at": after["generated_at"], "revision": after["target"].get("revision"),
-                  "total": len(after["findings"]), "actionable": sum(1 for f in after["findings"] if f["severity"] != "info")},
+                  "total": len(after["findings"]), "actionable": actionable(after["findings"])},
         "counts": {"fixed": len(confirmed), "fixed_unverified": len(unverified),
                    "still_open": len(still_open), "new": len(new)},
+        "accepted_risk": sum(1 for f in after["findings"] if risk_exceptions.accepted(f)),
         "fix_rate": round(100 * actionable_fixed / actionable_before, 1) if actionable_before and not warnings else None,
         "by_severity": {"before": by_severity(before["findings"]), "fixed": by_severity(confirmed),
                         "open": by_severity(still_open), "new": by_severity(new)},

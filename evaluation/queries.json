@@ -406,5 +406,9 @@
   [
     "using reference corpora checklist review",
     "offensive-reference-corpora"
+  ],
+  [
+    "agent harness hooks permissions MCP servers",
+    "ai-agent-harness-configuration"
   ]
 ]

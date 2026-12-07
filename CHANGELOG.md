@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.13.0 (2026-12-07)
+
+### Added
+
+- `agent-config` parses agent harness configuration as data and reviews it without running anything (`open-security-agent/agent-config@1`). It reads Claude Code `.claude/settings.json` and plugin `hooks/hooks.json`, Cursor `.cursor/hooks.json`, MCP definitions in the Claude, Cursor, VS Code (JSON with comments), Gemini and OpenCode formats, and Codex `config.toml`. It reports hooks that download and run code, decode an encoded payload or inline a long interpreter program (one finding per distinct program), hooks pointing at missing scripts or at events the harness does not load; permission bypass, unscoped allow rules, pre-approved credential paths and risky commands; model API endpoint overrides, credential helpers and auto-enabled project MCP servers in shared settings; MCP servers launched from a bare package, `latest`, a dist-tag, a version range or a mutable image tag, servers that run downloaded code, remote servers over plain HTTP and the same server defined differently across harnesses; and Codex profiles that never ask for approval while writes are allowed. Credentials in `env`, `headers`, `args` or URLs are named by key, never by value. Each hook and server carries a fingerprint, and `--baseline <earlier report>` lists hooks and servers added, removed or changed since review. Example files are reported at low severity. Available as the `agent_config_review` MCP tool and as part of `assess`, where its rules replace `skill-audit`'s line patterns in the files it parses so one hook is not counted twice.
+- Accepted-risk exceptions (`open-security-agent/exceptions@1`) with `assess --exceptions <file> [--as-of YYYY-MM-DD]`. Each exception names one finding ID, or one category in one file, with an owner, a reason, an optional ticket and an expiry at most a year away; blanket category exceptions are refused. An excepted finding stays in the report, leaves the actionable count and the fix-rate denominator while active, and counts again once expired. Exceptions that match no finding are listed as stale. The findings report shows an *Accepted risk until* label and counter.
+- Knowledge note `ai-agent-harness-configuration` on hooks, permissions and MCP server launches (151 notes), bundled with the `cybersec-ai-mcp` skill.
+- `bandit-findings` imports a `bandit -f json` export as finding candidates without copying the matched source line (contributed by @dongheun89, #20).
+- `review` and `review-manifests` accept `--image-digests`, an opt-in rule `K17` that flags container images pinned by tag instead of `@sha256:` digest (contributed by @dongheun89, #19).
+
+### Changed
+
+- Security Review and Red Team briefs carry a written severity rubric based on reachability, a pre-finding gate (exact locator, concrete trigger, guards read, defensible severity; high and critical also need a reachable path, the reason guards do not neutralise it and a recorded disproof attempt), independent review rounds with escalation to the owner after three, a fact list before sign-off, and a catalogue of common false positives. Purple and Yellow briefs cover accepted-risk exceptions and the agent-configuration deny baseline.
+
+### Notes
+
+The agent-configuration rules, the exception lifecycle and the review-gate wording were adapted from a study of the ECC agent-harness project and its AgentShield rule set; no code was copied. On ECC's own repository `agent-config` reports 14 findings across 44 hooks and 7 MCP servers.
+
 ## 0.12.0 (2026-12-07)
 
 ### Added

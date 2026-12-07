@@ -35,7 +35,7 @@ open-security-agent fixes-report --before reports/before/assessment.json --after
 | [![Findings report for OWASP Juice Shop](site/reports/findings-report.jpg)](https://opensec.bernardoiannini.com/reports/juice-shop-findings.html) | [![Fixes report for dvpwa](site/reports/fixes-report.jpg)](https://opensec.bernardoiannini.com/reports/dvpwa-fixes.html) |
 | Counts, severity, the types of problem in plain language, the files most affected, and each finding's location and fix. [Live example](https://opensec.bernardoiannini.com/reports/juice-shop-findings.html) · [PT](https://opensec.bernardoiannini.com/reports/juice-shop-findings-pt.html) | Fix rate, fixed, still open and new findings, progress by severity and type, and proof that the code changed for every fix. [Live example](https://opensec.bernardoiannini.com/reports/dvpwa-fixes.html) · [PT](https://opensec.bernardoiannini.com/reports/dvpwa-fixes-pt.html) |
 
-Each report is one self-contained HTML file in the project's design: it opens offline, makes no network request, prints to PDF, and is available in English or Portuguese (`--lang pt`). Comparable assessments use file hashes to measure static closure. Confirm each fix with a regression test. [How the reports work](docs/reports.md)
+Each report is one self-contained HTML file in the project's design: it opens offline, makes no network request, prints to PDF, and is available in English or Portuguese (`--lang pt`). Comparable assessments use file hashes to measure static closure. Confirm each fix with a regression test. A risk the owner accepts goes into an exceptions file with an owner, a reason and an expiry within a year (`assess --exceptions`): the finding stays in the report and leaves the count until the exception expires. [How the reports work](docs/reports.md)
 
 `assess` runs these analyzers in one pass:
 
@@ -44,8 +44,9 @@ Each report is one self-contained HTML file in the project's design: it opens of
 | `route-audit` | Routes that change data or reach a record by ID with no authorization check while their neighbours have one — the broken-access-control class (IDOR, BOLA) a flat scan misses. Python via `ast`; Express, NestJS, Next.js structurally. |
 | `taint-slice` | Request data, route parameters and AI-tool arguments that reach SQL, NoSQL (`$where` and raw request filters), shell commands, `eval`/`vm`, unsafe deserialization, outbound HTTP, file paths or templates — across functions in Python and JavaScript/TypeScript. A sanitizer only counts for the category it neutralises. |
 | `crypto-inventory` | Private keys in the repository, disabled TLS verification, unsafe JWT settings, weak keys and algorithms, and RSA/ECC/DH that needs a post-quantum migration (NIST IR 8547). |
-| `review-manifests` | Kubernetes workloads and cluster objects in JSON or YAML: privileged containers, privilege escalation, root users, host mounts and ports, wildcard RBAC, Secrets and Service exposure. |
+| `review-manifests` | Kubernetes workloads and cluster objects in JSON or YAML: privileged containers, privilege escalation, root users, host mounts and ports, wildcard RBAC, Secrets and Service exposure. `--image-digests` also flags images pinned by tag instead of digest. |
 | `skill-audit` | AI-agent skills, rules and MCP configuration: download-and-run steps, hidden instructions and Unicode, unpinned launchers, credential harvesting. |
+| `agent-config` | Agent harness configuration parsed as data — Claude, Cursor, VS Code, Gemini, OpenCode and Codex: hooks that download, decode or inline code; permission bypass and unscoped allow rules; model API redirection; MCP servers from unpinned packages or over plain HTTP; credentials in configuration, named by key only. `--baseline` lists hooks and servers changed since review. |
 | `sigma-check` | Sigma detection rules: metadata, log source, condition integrity, ATT&CK tags. |
 
 Bring results from scanners you already use with `--scanner trivy=trivy.json` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Trivy).
@@ -54,23 +55,23 @@ Bring results from scanners you already use with `--scanner trivy=trivy.json` (C
 
 Open your project in Antigravity, Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, Gemini CLI, OpenCode or DeepSeek and paste:
 
-> Install the Open Security Agent plugin from `https://github.com/iannini25/open-security-agent` into this project. Run `uvx open-security-agent@0.12.0 install --client all --project .` (or clone the repo and run `python3 -m open_security_agent install --client all --project <this-project>` if `uvx` is unavailable). Once installed, activate the `cybersec-discovery` skill, fingerprint this repository's stack, map trust boundaries and STRIDE threats, and lead an evidence-based Red Team review of our highest-risk controls.
+> Install the Open Security Agent plugin from `https://github.com/iannini25/open-security-agent` into this project. Run `uvx open-security-agent@0.13.0 install --client all --project .` (or clone the repo and run `python3 -m open_security_agent install --client all --project <this-project>` if `uvx` is unavailable). Once installed, activate the `cybersec-discovery` skill, fingerprint this repository's stack, map trust boundaries and STRIDE threats, and lead an evidence-based Red Team review of our highest-risk controls.
 
 | Coding agent | Install |
 | --- | --- |
-| **All supported layouts** | `uvx open-security-agent@0.12.0 install --client all --project .` |
+| **All supported layouts** | `uvx open-security-agent@0.13.0 install --client all --project .` |
 | **Claude Code** | `/plugin marketplace add iannini25/open-security-agent` then `/plugin install open-security-agent@open-security-agent` |
-| **Antigravity** | `git clone --branch v0.12.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
+| **Antigravity** | `git clone --branch v0.13.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
 | **Gemini CLI** | `gemini extensions install https://github.com/iannini25/open-security-agent` |
-| **Codex** | `uvx open-security-agent@0.12.0 install --client codex --project .` |
-| **Cursor** | `uvx open-security-agent@0.12.0 install --client cursor --project .` |
-| **Windsurf** | `uvx open-security-agent@0.12.0 install --client windsurf --project .` |
-| **GitHub Copilot** | `uvx open-security-agent@0.12.0 install --client copilot --project .` |
-| **OpenCode / DeepSeek** | `uvx open-security-agent@0.12.0 install --client opencode --project .` (or `--client deepseek`) |
+| **Codex** | `uvx open-security-agent@0.13.0 install --client codex --project .` |
+| **Cursor** | `uvx open-security-agent@0.13.0 install --client cursor --project .` |
+| **Windsurf** | `uvx open-security-agent@0.13.0 install --client windsurf --project .` |
+| **GitHub Copilot** | `uvx open-security-agent@0.13.0 install --client copilot --project .` |
+| **OpenCode / DeepSeek** | `uvx open-security-agent@0.13.0 install --client opencode --project .` (or `--client deepseek`) |
 
-These commands install version 0.12.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.12.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
+These commands install version 0.13.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.13.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
 
-The agents get nine skills (discovery, audit, architecture, web and API, infrastructure, dependencies, AI and MCP, offensive methodology, retest), 30 read-only MCP tools, and the knowledge base: 150 notes in 22 domains, each with primary sources and mapped to OWASP Top 10:2025, OWASP ASVS 5.0 and MITRE ATT&CK.
+The agents get nine skills (discovery, audit, architecture, web and API, infrastructure, dependencies, AI and MCP, offensive methodology, retest), 31 read-only MCP tools, and the knowledge base: 151 notes in 22 domains, each with primary sources and mapped to OWASP Top 10:2025, OWASP ASVS 5.0 and MITRE ATT&CK.
 
 ## Meet the team
 
@@ -118,15 +119,15 @@ The analysis commands read local files inside a declared `--scope`, never run th
 | Area | Commands |
 | --- | --- |
 | Assessment and reports | `assess`, `findings-report`, `fixes-report`, `discover`, `assessment-plan`, `verify-assessment`, `phase-summary`, `validate-findings`, `final-report`, `coverage` |
-| Application and runtime checks | `route-audit`, `taint-slice`, `authz-replay`, `public-response`, `skill-audit` |
+| Application and runtime checks | `route-audit`, `taint-slice`, `authz-replay`, `public-response`, `skill-audit`, `agent-config` |
 | Cryptography and post-quantum | `crypto-inventory` (with CycloneDX 1.7 CBOM export), `compare-crypto-inventory`, `pqc-plan`, `cbom-triage`, `handshake-evidence`, `x509-evidence` |
 | Kubernetes | `review-manifests`, `review`, `review-cluster`, `retest-manifests`, `retest-cluster`, `compare` |
-| Existing scanner output | `scan` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Trivy), `sarif`, `aws-findings`, `scan-secrets`, `verify`, `compare-findings`, `retest` |
+| Existing scanner output | `scan` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Trivy), `sarif`, `aws-findings`, `bandit-findings`, `scan-secrets`, `verify`, `compare-findings`, `retest` |
 | Detection and SOC | `sigma-check`, `soc-correlate`, `telemetry-summary`, `verify-workflow` |
 | Knowledge base | `search`, `retrieve`, `list`, `index` |
 | Setup and demos | `install`, `demo`, `replay-demo` |
 
-Try it without installing anything else: `uvx open-security-agent@0.12.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
+Try it without installing anything else: `uvx open-security-agent@0.13.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
 
 ![Manifest retest for invoice-worker. Both privileged mode and privilege escalation changed from true to false.](assets/retest.png)
 

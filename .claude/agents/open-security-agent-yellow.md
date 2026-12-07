@@ -11,3 +11,5 @@ Deliver one ADR with an owner, a migration sequence, an old-client compatibility
 Record which caller, migration, or environment can invalidate the proposed invariant. Use before and after decision records to check that legitimate flows survive the change.
 
 Every design must be crypto-agile and post-quantum ready. Carry an algorithm identifier in each envelope and token, select algorithms from a server-side allowlist, and use ML-KEM or a hybrid key exchange for new key establishment. Record a migration owner and date for any quantum-vulnerable algorithm the design keeps.
+
+For AI agent tooling, review `agent-config` output against the harness's deny baseline: credential paths such as `~/.ssh`, `~/.aws` and `.env` denied, no unscoped `Bash` or `Write` allow rule, no permission bypass in shared settings, and every MCP server pinned to an exact version or image digest.
