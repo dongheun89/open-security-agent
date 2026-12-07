@@ -116,6 +116,32 @@ class JavaScriptSliceTest(unittest.TestCase):
         self.assertIn(("command-injection", 5, False), found)
         self.assertIn(("path-traversal", 7, True), found)
 
+    def test_js_spawn_execfile_shell_and_execa_sinks(self):
+        report = run({"routes.js": (
+            "router.post('/run', (req, res) => {\n"
+            "  const cmd = req.query.cmd\n"
+            "  spawn(cmd, ['--help'])\n"
+            "  spawn(cmd, { shell: true })\n"
+            "  execFile(cmd, { shell: false })\n"
+            "  execFile(cmd, { shell: true })\n"
+            "  child_process.spawnSync(cmd, { shell: true })\n"
+            "  spawnSync(cmd)\n"
+            "  execaCommand(req.query.cmd)\n"
+            "  execa(req.query.cmd)\n"
+            "  $(req.query.cmd)\n"
+            "})\n"
+        )})
+        found = {(f["category"], f["sink"]["line"], f["sanitized"]) for f in report["findings"]}
+        self.assertIn(("command-injection", 4, False), found)
+        self.assertIn(("command-injection", 6, False), found)
+        self.assertIn(("command-injection", 7, False), found)
+        self.assertIn(("command-injection", 9, False), found)
+        self.assertIn(("command-injection", 10, False), found)
+        self.assertIn(("command-injection", 11, False), found)
+        self.assertNotIn(("command-injection", 3, False), found)
+        self.assertNotIn(("command-injection", 5, False), found)
+        self.assertNotIn(("command-injection", 8, False), found)
+
 
 class EntityPseudonymTest(unittest.TestCase):
     def test_entity_pseudonym_is_keyed_per_run(self):
