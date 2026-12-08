@@ -156,10 +156,20 @@ def _wanted_dir(rel, only):
     return any(rel == p or rel.startswith(p + "/") or p.startswith(rel + "/") for p in only)
 
 
-def audit_skills_directory(scope, *, max_files=MAX_FILES, only=None):
-    """Scan all files in a scoped plugin/skills directory for pre-installation security hazards."""
-    if not (1 <= max_files <= MAX_FILES):
-        raise ValueError(f"max_files must be between 1 and {MAX_FILES}")
+LIMIT_CEILING = 10
+OS_METADATA_FILES = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+
+
+def audit_skills_directory(scope, *, max_files=MAX_FILES, only=None, max_file_bytes=MAX_BYTES):
+    """Scan all files in a scoped plugin/skills directory for pre-installation security hazards.
+
+    A file above `max_file_bytes` is reported as an `unaudited-large-file` finding to split or pin,
+    not as an incomplete scan: the rest of the directory was still read in full.
+    """
+    if not (1 <= max_files <= MAX_FILES * LIMIT_CEILING):
+        raise ValueError(f"max_files must be between 1 and {MAX_FILES * LIMIT_CEILING}")
+    if not (1 <= max_file_bytes <= MAX_BYTES * LIMIT_CEILING):
+        raise ValueError(f"max_file_bytes must be between 1 and {MAX_BYTES * LIMIT_CEILING}")
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
@@ -168,7 +178,7 @@ def audit_skills_directory(scope, *, max_files=MAX_FILES, only=None):
     findings = []
     by_signal = {}
     manifest_entries = []
-    skipped = {"symlink": 0, "too-large": 0, "asset": 0, "limit-reached": 0}
+    skipped = {"symlink": 0, "too-large": 0, "unreadable": 0, "asset": 0, "limit-reached": 0}
 
     def add_finding(rel, line_no, kind, sig_id, severity, cwe, guidance):
         by_signal[sig_id] = by_signal.get(sig_id, 0) + 1
@@ -205,13 +215,25 @@ def audit_skills_directory(scope, *, max_files=MAX_FILES, only=None):
             if files_scanned >= max_files:
                 skipped["limit-reached"] += 1
                 continue
+            if filename.lower() in OS_METADATA_FILES:
+                add_finding(
+                    rel, 1, "binary", "os-metadata-file", "low", "CWE-538",
+                    "Operating-system metadata file committed inside a skill or plugin; remove it and ignore it.",
+                )
+                continue
             try:
-                if file_path.stat().st_size > MAX_BYTES:
+                size = file_path.stat().st_size
+                if size > max_file_bytes:
                     skipped["too-large"] += 1
+                    add_finding(
+                        rel, 1, "unaudited", "unaudited-large-file", "medium", "CWE-1104",
+                        f"File of {size // 1024} KB is above the {max_file_bytes // 1024} KB audit limit and was not read; "
+                        "split it, pin its hash, or raise the limit.",
+                    )
                     continue
-                raw = read_scoped(root, rel, limit=MAX_BYTES)
+                raw = read_scoped(root, rel, limit=max_file_bytes)
             except (OSError, ValueError):
-                skipped["too-large"] += 1
+                skipped["unreadable"] += 1
                 continue
 
             files_scanned += 1
@@ -265,7 +287,7 @@ def audit_skills_directory(scope, *, max_files=MAX_FILES, only=None):
         tier = "high-risk"
     elif findings:
         tier = "review"
-    elif skipped["limit-reached"] or skipped["too-large"]:
+    elif skipped["limit-reached"] or skipped["unreadable"]:
         tier = "incomplete-scan"
     else:
         tier = "no-heuristic-hits"
@@ -273,7 +295,8 @@ def audit_skills_directory(scope, *, max_files=MAX_FILES, only=None):
     return {
         "schema": SCHEMA,
         "manifest_sha256": hashlib.sha256("\n".join(manifest_entries).encode("utf-8")).hexdigest(),
-        "complete": not (skipped["limit-reached"] or skipped["too-large"]),
+        "complete": not (skipped["limit-reached"] or skipped["unreadable"]),
+        "limits_reached": [f"files>{max_files}"] if skipped["limit-reached"] else [],
         "files_scanned": files_scanned,
         "files_skipped": {k: v for k, v in skipped.items() if v},
         "risk_tier": tier,

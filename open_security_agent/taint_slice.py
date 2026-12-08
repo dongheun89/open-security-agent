@@ -585,6 +585,38 @@ def _js_taint_in_expr(expr, tainted, line):
     return None
 
 
+CP_MODULE = r"""['"](?:(?:node:)?child_process|shelljs)['"]"""
+CP_ALIAS = re.compile(
+    r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*" + CP_MODULE + r"\s*\)"
+    r"|\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s+" + CP_MODULE)
+# rel -> names bound to the child_process (or shelljs) module; filled per run by slice_repository.
+_CP_BINDINGS = {}
+
+
+def _child_process_bindings(text):
+    return {match.group(1) or match.group(2) for match in CP_ALIAS.finditer(text)}
+
+
+def _is_child_process_call(text, match, rel):
+    """True when an exec/spawn-family call really targets Node's child_process.
+
+    A member call (`x.exec(...)`) counts only when `x` is bound to `child_process` or `shelljs` in the file:
+    `RegExp.prototype.exec` or `db.exec` share the name but run no shell. A bare call (`exec(...)`) still
+    counts, since in real code it is almost always a destructured child_process or shelljs import.
+    """
+    call = match.group(0)
+    if call.startswith("child_process."):
+        return True
+    before = text[max(0, match.start() - 120):match.start()]
+    if not re.search(r"\.\s*$", before):
+        return True
+    receiver = re.search(r"([A-Za-z_$][\w$]*)\s*\.\s*$", before)
+    if receiver:
+        return receiver.group(1) in _CP_BINDINGS.get(rel, set())
+    # A regex literal, call result or index (`/x/.exec`, `f().exec`): only `require('child_process').exec` counts.
+    return bool(re.search(r"require\s*\(\s*" + CP_MODULE + r"\s*\)\s*\.\s*$", before))
+
+
 def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, seen, results):
     tainted = dict(seed_taint)
     for match in JS_ASSIGN.finditer(text):
@@ -612,6 +644,9 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
         for match in pattern.finditer(text):
             args = _balanced_args(text, match.end() - 1)
             if args is None:
+                continue
+            if (category == "command-injection" and re.match(r"(?:child_process\.)?(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(", match.group(0))
+                    and not _is_child_process_call(text, match, rel)):
                 continue
             if category == "command-injection" and re.search(
                     r"\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(", match.group(0)):
@@ -698,6 +733,7 @@ def slice_repository(scope, *, max_files=MAX_FILES):
         raise ValueError("The declared scope must be a real directory")
     index = _Index()
     js_index = {}
+    _CP_BINDINGS.clear()
     python_files, js_files, entries = [], [], []
     files_scanned = 0
     skipped = {"symlink": 0, "too-large": 0, "binary": 0, "test-or-doc": 0, "generated-or-data": 0,
@@ -747,6 +783,7 @@ def slice_repository(scope, *, max_files=MAX_FILES):
                 python_files.append((rel, tree))
             else:
                 _index_js_functions(rel, text, js_index)
+                _CP_BINDINGS[rel] = _child_process_bindings(text)
                 js_files.append((rel, text))
     js_findings, js_seen = [], set()
     for rel, text in js_files:

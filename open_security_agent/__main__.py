@@ -9,8 +9,8 @@ from contextlib import closing
 from pathlib import Path
 
 from . import (
-    agent_config, assess, assessment, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
-    final_report, finding, findings_ledger, html_reports, installer, manifests, pqc_readiness,
+    agent_config, assess, assessment, remediation, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
+    final_report, finding, findings_ledger, host_evidence, html_reports, installer, manifests, pqc_readiness,
     public_response, route_audit, secret_scan, sigma_check, skill_audit, soc_fusion, taint_slice, telemetry,
 )
 from .inputs import read_bounded, read_scoped
@@ -191,6 +191,23 @@ def main():
     asm.add_argument("--lang", choices=("en", "pt"), default="en")
     asm.add_argument("--exceptions", type=Path, help="exceptions@1 file of accepted risks (owner, reason, expiry)")
     asm.add_argument("--as-of", help="date the exceptions are checked against (YYYY-MM-DD, default today)")
+    asm.add_argument("--path-prefix", default="", help="path of --scope from the repository root, e.g. apps/api; "
+                     "keeps finding IDs and exceptions equal to a whole-repository scan")
+    asm.add_argument("--split", default="", metavar="DIR,DIR",
+                     help="assess each part on its own and merge, e.g. 'apps/*,packages'; the root gets an agent-harness pass")
+    asm.add_argument("--host-evidence", action="append", default=[], type=Path, metavar="FILE",
+                     help="host-evidence@1 JSON from the host-evidence command; repeatable")
+    asm.add_argument("--max-manifest-files", type=int, help=f"Kubernetes files to read (default {assess.LIMITS['max_manifest_files']})")
+    asm.add_argument("--max-skill-file-kb", type=int, help=f"largest agent skill file to read, in KB (default {assess.LIMITS['max_skill_file_kb']})")
+    hev = commands.add_parser("host-evidence", help="parse read-only host command output (sshd -T, ufw status verbose, ss -tlnH)")
+    hev.add_argument("--sshd", type=Path, help="output of `sshd -T`")
+    hev.add_argument("--ufw", type=Path, help="output of `ufw status verbose`")
+    hev.add_argument("--listening", type=Path, help="output of `ss -tlnH`")
+    hev.add_argument("--host", help="host label shown in the reports, e.g. prod-vps")
+    rplan = commands.add_parser("remediation-plan", help="write the findings and correction plan to approve before fixing")
+    rplan.add_argument("assessment", type=Path)
+    rplan.add_argument("--out", type=Path, required=True)
+    rplan.add_argument("--lang", choices=("en", "pt"), default="en")
     frep = commands.add_parser("findings-report", help="render the HTML findings report from an assessment.json")
     frep.add_argument("assessment", type=Path)
     frep.add_argument("--out", type=Path, required=True)
@@ -371,15 +388,35 @@ def main():
                 parser.error("--scanner expects TOOL=FILE")
             exports.append((tool, read_bounded(Path(path))))
         accepted = finding.parse(read_bounded(args.exceptions)) if args.exceptions else None
-        report = assess.assess(args.scope, name=args.name, revision=args.revision, scanner_exports=exports,
-                               exceptions=accepted, as_of=args.as_of)
+        limits = {"max_manifest_files": args.max_manifest_files, "max_skill_file_kb": args.max_skill_file_kb}
+        hosts = [host_evidence.load(read_bounded(path)) for path in args.host_evidence]
+        common = dict(name=args.name, revision=args.revision, scanner_exports=exports, exceptions=accepted,
+                      as_of=args.as_of, limits=limits, host_reports=hosts)
+        if args.split:
+            if args.path_prefix:
+                parser.error("--split already records each part's path; drop --path-prefix")
+            report = assess.assess_split(args.scope, args.split.split(","), **common)
+        else:
+            report = assess.assess(args.scope, prefix=args.path_prefix, **common)
         out.mkdir(parents=True, exist_ok=True)
         _write(out / "assessment.json", json.dumps(report, indent=2, ensure_ascii=False))
         _write(out / "findings-report.html", html_reports.findings_report(report, args.lang))
+        _write(out / "remediation-plan.md", remediation.plan_markdown(report, args.lang))
         if not report["complete"]:
-            print("Incomplete assessment: an analyzer hit a file or budget limit. Narrow --scope.", file=sys.stderr)
+            print("Incomplete assessment, limits reached: " + "; ".join(report["limits_reached"])
+                  + ". Raise the limit or use --split; fixes in the affected analyzers cannot be confirmed later.",
+                  file=sys.stderr)
         data = {"assessment": str(out / "assessment.json"), "report": str(out / "findings-report.html"),
-                "target": report["target"], "summary": {k: v for k, v in report["summary"].items() if k != "top_files"}}
+                "plan": str(out / "remediation-plan.md"), "target": report["target"],
+                "complete": report["complete"], "limits_reached": report["limits_reached"],
+                "summary": {k: v for k, v in report["summary"].items() if k != "top_files"}}
+    elif args.command == "host-evidence":
+        inputs = {name: read_bounded(path) for name, path in (("sshd", args.sshd), ("ufw", args.ufw),
+                                                              ("listening", args.listening)) if path}
+        data = host_evidence.collect(inputs, host=args.host)
+    elif args.command == "remediation-plan":
+        _write(args.out, remediation.plan_markdown(assess.load(args.assessment), args.lang))
+        data = {"plan": str(args.out)}
     elif args.command == "findings-report":
         _write(args.out, html_reports.findings_report(assess.load(args.assessment), args.lang))
         data = {"report": str(args.out)}
@@ -388,8 +425,8 @@ def main():
         _write(args.out, html_reports.fixes_report(comparison, args.lang))
         if args.json:
             _write(args.json, json.dumps(comparison, indent=2, ensure_ascii=False))
-        data = {"report": str(args.out), "fix_rate": comparison["fix_rate"], "counts": comparison["counts"],
-                "warnings": comparison["warnings"]}
+        data = {"report": str(args.out), "fix_rate": comparison["fix_rate"], "verification": comparison["verification"],
+                "counts": comparison["counts"], "warnings": comparison["warnings"]}
     elif args.command == "taint-slice":
         data = taint_slice.slice_repository(args.scope, max_files=args.max_files)
         if not data["complete"]:

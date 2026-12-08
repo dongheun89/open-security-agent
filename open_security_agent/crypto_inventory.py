@@ -78,6 +78,19 @@ RULES = (
     ("grover-margin", "AES-128", r"(?i:aes[-_]?128(?:[-_]?(?:gcm|cbc|ctr|ccm|ocb|wrap))?)"),
 )
 COMPILED = tuple((kind, label, re.compile(EDGE.format(pattern))) for kind, label, pattern in RULES)
+
+# A cipher or algorithm list (nginx ssl_ciphers, OpenSSL strings, sshd Ciphers/MACs/KexAlgorithms).
+CIPHER_LIST = re.compile(r"(?i)cipher|\bmacs\b|kexalgorithms|hostkeyalgorithms|pubkeyacceptedalgorithms"
+                         r"|(?:\bHIGH|\bALL|\bDEFAULT|\baNULL|\beNULL)(?::|\b)")
+# Inside such a list, `!MD5`, `-3des-cbc` and `!aNULL` remove an algorithm: they are not uses.
+CIPHER_EXCLUSION = re.compile(r"(?:(?<=[:,'\"\s])|^)[!-][A-Za-z0-9][A-Za-z0-9_+.@-]*")
+# Services whose protocol fixes the algorithm, so the code cannot choose another one.
+PROTOCOL_REQUIRED = (
+    ("SHA-1", re.compile(r"(?i)pwnedpasswords|haveibeenpwned"), "Have I Been Pwned k-anonymity range API requires SHA-1 prefixes"),
+)
+# Ignore and deny lists name key files and algorithms in order to exclude them.
+IGNORE_FILES = frozenset({".gitignore", ".dockerignore", ".npmignore", ".gcloudignore", ".eslintignore",
+                          ".prettierignore", ".helmignore", ".vercelignore", ".slugignore"})
 NOTES = {
     "quantum-vulnerable": "Broken by a large quantum computer. Plan a move to ML-KEM, ML-DSA or a hybrid.",
     "classically-weak": "Weak against classical attacks today. Replace regardless of quantum plans.",
@@ -252,11 +265,15 @@ def inventory(raw, name=None, *, ignore_comments=False):
     candidates, truncated = [], False
     text = raw.decode("utf-8", "replace")
     misuse = crypto_misuse.key_material(text)
+    required = {label: why for label, pattern, why in PROTOCOL_REQUIRED if pattern.search(text)}
     for number, line in enumerate(text.splitlines(), 1):
         if len(line) > MAX_LINE:
             line = line[:MAX_LINE]
             truncated = True
         code_only = _code_portion(line)
+        if CIPHER_LIST.search(line):
+            line = CIPHER_EXCLUSION.sub(lambda match: " " * len(match[0]), line)
+            code_only = CIPHER_EXCLUSION.sub(lambda match: " " * len(match[0]), code_only)
         if len(misuse) < MAX_CANDIDATES:
             misuse.extend(crypto_misuse.line_signals(number, code_only))
         target_line = code_only if ignore_comments else line
@@ -272,12 +289,11 @@ def inventory(raw, name=None, *, ignore_comments=False):
             code_only = pattern.sub(lambda match: " " * len(match[0]), code_only)
             if label not in seen:
                 seen.add(label)
-                candidates.append({
-                    "line": number,
-                    "algorithm": label,
-                    "class": kind,
-                    "in_comment": not in_code,
-                })
+                row = {"line": number, "algorithm": label, "class": kind, "in_comment": not in_code}
+                reason = required.get(label)
+                if reason:
+                    row["protocol_required"] = reason
+                candidates.append(row)
         if len(candidates) > MAX_CANDIDATES:
             raise ValueError("Too many candidates; scan a smaller file")
     classes = {kind: sum(row["class"] == kind for row in candidates) for kind in NOTES}
@@ -352,6 +368,9 @@ def inventory_directory(scope, *, max_files=MAX_SCAN_FILES, production_only=Fals
                 continue
             if file_path.suffix.lower() in BINARY_EXTENSIONS:
                 skipped["binary"] += 1
+                continue
+            if filename.lower() in IGNORE_FILES:
+                skipped["ignore-list"] = skipped.get("ignore-list", 0) + 1
                 continue
             rel = file_path.relative_to(root).as_posix()
             safe_rel = finding.relative_location(rel)

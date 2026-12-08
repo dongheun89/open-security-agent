@@ -334,7 +334,12 @@ def discover_repository(scope, *, max_files=MAX_FILES):
     return {
         "schema": SCHEMA,
         "manifest_sha256": manifest_hash,
-        "complete": not (files_truncated or entry_points_truncated or sinks_truncated),
+        # Entry points and sinks are counted in full; only the listed sample stops at MAX_ITEMS, so a long
+        # list does not make the discovery incomplete. Only an unread file does.
+        "complete": not files_truncated,
+        "limits_reached": [label for label, hit in (
+            (f"files>{max_files}", files_truncated), (f"listed-entry-points>{MAX_ITEMS}", entry_points_truncated),
+            (f"listed-sinks>{MAX_ITEMS}", sinks_truncated)) if hit],
         "truncated": {
             "files": files_truncated,
             "entry_points": entry_points_truncated,

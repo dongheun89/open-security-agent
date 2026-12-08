@@ -60,7 +60,9 @@ class AssessTest(unittest.TestCase):
         self.assertEqual({f["id"] for f in before["findings"]}, {f["id"] for f in after["findings"]})
         comparison = assess.compare(before, after)
         self.assertEqual(comparison["counts"], {"fixed": 0, "fixed_unverified": 0,
-                                                "still_open": len(before["findings"]), "new": 0})
+                                                "still_open": len(before["findings"]),
+                                                "still_open_actionable": before["summary"]["actionable"],
+                                                "new": 0, "new_actionable": 0})
 
 
 class CompareTest(unittest.TestCase):

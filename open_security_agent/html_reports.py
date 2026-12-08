@@ -30,14 +30,18 @@ TEXT = {
         "unverified_note": "Check the file hashes and assessment coverage before accepting these as fixes.",
         "open_list": "Still open", "new_list": "New since the first assessment",
         "evidence": {"code-changed": "code changed", "file-removed": "file removed", "file-unchanged": "file unchanged",
-                     "missing-file-evidence": "file hashes unavailable", "comparison-limited": "coverage differs", "not-detected": "not detected"},
+                     "missing-file-evidence": "file hashes unavailable", "comparison-limited": "coverage differs", "not-detected": "not detected",
+                     "analyzer-incomplete": "its analyzer stopped at a limit"},
+        "not_verifiable": "Not verifiable", "not_verifiable_why": "Not verifiable: the scan was incomplete",
+        "partial_why": "Rate covers {comparable} of {total} actionable findings. Not verifiable for the rest because these analyzers stopped at a limit",
+        "limit_hint": "Raise the limit or scan by part (assess --split) to verify these.",
         "warnings": {"target-name-differs": "The two assessments name different software.",
                      "analyzer-set-differs": "Different analyzers ran in the two assessments, so some differences come from coverage.",
                      "incomplete-scan": "One of the assessments did not finish reading every file.",
                      "tool-version-differs": "The two assessments used different toolkit versions."},
         "of": "of", "actionable_short": "actionable", "fixed_of": "fixed of",
         "basis": "Static analysis of the source code. Each finding is a candidate with a location to review; it does not prove that an attack succeeds against the running system. No source code or secret values are included in this report.",
-        "fix_basis": "Static closure rate = disappearing actionable findings with changed file hashes / actionable baseline findings × 100. Validate the behavior with a regression test.",
+        "fix_basis": "Static closure rate = disappearing actionable findings with changed file hashes / actionable baseline findings whose analyzer finished in both runs × 100. Planning (info) items are not counted as open. Validate the behavior with a regression test.",
         "sev": {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "unrated": "Unrated", "info": "Planning"},
         "source": "Input from", "chain": "Through", "sanitized": "Sanitized by", "sibling": "Guarded neighbour",
         "occurrences": "Occurrences", "bits": "Key size", "rule": "Rule", "field": "Field", "observed": "Observed",
@@ -61,14 +65,18 @@ TEXT = {
         "unverified_note": "Confira os hashes e a cobertura antes de aceitar a correção.",
         "open_list": "Ainda abertos", "new_list": "Novos desde a primeira avaliação",
         "evidence": {"code-changed": "código alterado", "file-removed": "arquivo removido", "file-unchanged": "arquivo inalterado",
-                     "missing-file-evidence": "faltam hashes", "comparison-limited": "cobertura diferente", "not-detected": "não detectado"},
+                     "missing-file-evidence": "faltam hashes", "comparison-limited": "cobertura diferente", "not-detected": "não detectado",
+                     "analyzer-incomplete": "o analisador parou num limite"},
+        "not_verifiable": "Não verificável", "not_verifiable_why": "Não verificável: a varredura ficou incompleta",
+        "partial_why": "A taxa cobre {comparable} de {total} achados acionáveis. Não verificável no resto porque estes analisadores pararam num limite",
+        "limit_hint": "Aumente o limite ou varra por parte (assess --split) para verificar estes.",
         "warnings": {"target-name-differs": "As duas avaliações têm nomes de software diferentes.",
                      "analyzer-set-differs": "Analisadores diferentes rodaram nas duas avaliações; parte da diferença vem da cobertura.",
                      "incomplete-scan": "Uma das avaliações não terminou de ler todos os arquivos.",
                      "tool-version-differs": "As duas avaliações usaram versões diferentes do toolkit."},
         "of": "de", "actionable_short": "para corrigir", "fixed_of": "corrigidos de",
         "basis": "Análise estática do código-fonte. Cada achado é um candidato com local para revisar; não prova que um ataque funciona no sistema em execução. Este relatório não contém código-fonte nem valores secretos.",
-        "fix_basis": "Taxa estática = achados acionáveis ausentes com hashes alterados / achados acionáveis iniciais × 100. Valide o comportamento com um teste de regressão.",
+        "fix_basis": "Taxa estática = achados acionáveis ausentes com hashes alterados / achados acionáveis iniciais cujo analisador terminou nas duas rodadas × 100. Itens de planejamento (info) não contam como abertos. Valide o comportamento com um teste de regressão.",
         "sev": {"critical": "Crítico", "high": "Alto", "medium": "Médio", "low": "Baixo", "unrated": "Sem nota", "info": "Planejamento"},
         "source": "Entrada vinda de", "chain": "Passando por", "sanitized": "Sanitizado por", "sibling": "Rota vizinha protegida",
         "occurrences": "Ocorrências", "bits": "Tamanho da chave", "rule": "Regra", "field": "Campo", "observed": "Observado",
@@ -78,6 +86,11 @@ TEXT = {
 
 # Plain-language catalog: name, what it means, how to fix. One entry per category the analyzers emit.
 CATALOG = {
+    "host-configuration": (
+        ("Server configuration", "A setting on the running server (SSH, firewall, listening services) weakens it, as read from command output collected on the host.",
+         "Change the setting on the host as the guidance says, collect the command output again and re-run the assessment."),
+        ("Configuração do servidor", "Uma configuração do servidor em produção (SSH, firewall, serviços escutando) o enfraquece, lida da saída de comandos coletada no host.",
+         "Mude a configuração no host como a orientação diz, colete a saída do comando de novo e rode a avaliação outra vez.")),
     "sql-injection": (
         ("SQL injection", "Data sent by a user is pasted into a database query, so it can change what the query does — read, change or delete data.",
          "Use bound parameters (placeholders) for every value in a query instead of building the SQL string."),
@@ -454,11 +467,27 @@ def fixes_report(comparison, lang="en"):
             f'<span>{escape(t["after"])}: <b>{escape(_when(comparison["after"]["generated_at"]))}</b>'
             + (f' <span class="mono">{escape(str(comparison["after"]["revision"]))}</span>' if comparison["after"].get("revision") else "") + "</span>"]
     rate = comparison["fix_rate"]
+    verification = comparison.get("verification") or {}
     body = [_header(t["fixes_title"], "", dict(comparison["target"], revision=None), lang, meta)]
+    incomplete = comparison.get("incomplete_analyzers") or []
+    limits = "; ".join(f'{row["part"] + " " if row.get("part") else ""}{row["analyzer"]} ({", ".join(row["limits_reached"]) or "limit"})'
+                       for row in incomplete)
     for warning in comparison["warnings"]:
+        if warning == "incomplete-scan" and incomplete:
+            continue  # named per analyzer below
         body.append(f'<div class="warn">{escape(t["warnings"].get(warning, warning))}</div>')
-    body.append('<div class="stats">' + _stat(f"{rate:g}%" if rate is not None else "—", t["fix_rate"], hero=True)
-                + _stat(c["fixed"], t["fixed"]) + _stat(c["still_open"], t["still_open"]) + _stat(c["new"], t["new"])
+    if rate is None and (verification.get("state") == "not-verifiable" or incomplete):
+        why = limits or ", ".join(verification.get("reasons") or [])
+        body.append(f'<div class="warn"><b>{escape(t["not_verifiable_why"])}</b>{": " + escape(why) if why else ""}. '
+                    f'{escape(t["limit_hint"])}</div>')
+    elif verification.get("state") == "partial":
+        body.append(f'<div class="warn">{escape(t["partial_why"].format(comparable=verification["comparable"], total=verification["actionable_before"]))}: '
+                    f'{escape(limits)}. {escape(t["limit_hint"])}</div>')
+    rate_label = f"{rate:g}%" if rate is not None else (t["not_verifiable"] if verification.get("actionable_before") else "—")
+    still_open = c.get("still_open_actionable", c["still_open"])
+    new_count = c.get("new_actionable", c["new"])
+    body.append('<div class="stats">' + _stat(rate_label, t["fix_rate"], hero=True)
+                + _stat(c["fixed"], t["fixed"]) + _stat(still_open, t["still_open"]) + _stat(new_count, t["new"])
                 + _stat(comparison["files_changed"], t["files_changed"]) + "</div>")
 
     before, after = comparison["before"]["actionable"], comparison["after"]["actionable"]
