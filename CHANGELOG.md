@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 (2026-12-08)
 
 Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).
 
