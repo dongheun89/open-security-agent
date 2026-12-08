@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `route-audit` extracts Go routes: `http.HandleFunc`/`Handle` including the Go 1.22 `"GET /items/{id}"` pattern, chi `Get`/`Route`/`Group`, and gin and echo `GET`/`Group`, with the group's middleware recorded as the route's guard (`r.Use(auth)`, `Group("/admin", auth)`) so the neighbour-difference check also covers Go services.
+
 ## 0.14.0 (2026-12-08)
 
 Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).

@@ -110,6 +110,76 @@ class PrecisionTest(unittest.TestCase):
         self.assertEqual([f for f in report["findings"] if f["framework"] == "nestjs"], [])
 
 
+class GoRouterTest(unittest.TestCase):
+    def test_net_http_method_patterns_and_object_paths(self):
+        report = audit({"main.go": (
+            "package main\n"
+            "import \"net/http\"\n"
+            "func routes() {\n"
+            "    mux := http.NewServeMux()\n"
+            "    mux.HandleFunc(\"GET /items/{id}\", getItem)\n"
+            "    mux.HandleFunc(\"DELETE /items/{id}\", deleteItem)\n"
+            "    mux.HandleFunc(\"/healthz\", health)\n"
+            "}\n"
+        )})
+        rows = {(r["method"], r["path"], r["object_scoped"]) for r in report["routes"]}
+        self.assertIn(("GET", "/items/{id}", True), rows)
+        self.assertIn(("DELETE", "/items/{id}", True), rows)
+        self.assertEqual(report["by_framework"], {"go-net-http": 3})
+        self.assertEqual(report["findings"], [])  # no sibling sets an expectation on /items
+
+    def test_chi_route_block_middleware_covers_its_routes(self):
+        report = audit({"main.go": (
+            "package main\n"
+            "import \"github.com/go-chi/chi/v5\"\n"
+            "func routes() {\n"
+            "    r := chi.NewRouter()\n"
+            "    r.Route(\"/orders\", func(r chi.Router) {\n"
+            "        r.Use(authenticate)\n"
+            "        r.Get(\"/{orderId}\", getOrder)\n"
+            "    })\n"
+            "    r.Delete(\"/orders/{orderId}\", deleteOrder)\n"
+            "    r.Get(\"/orders/latest\", latestOrder)\n"
+            "}\n"
+        )})
+        guarded = {(r["method"], r["path"]): r["guards"] for r in report["routes"]}
+        self.assertEqual(guarded[("GET", "/orders/{orderId}")], ["authenticate"])
+        self.assertEqual(report["by_framework"], {"go-chi": 3})
+        # The DELETE outside the group keeps no guard, while its /orders sibling inside the group is guarded.
+        self.assertIn(("DELETE", "/orders/{orderId}", "high"), signals(report))
+        self.assertNotIn(("GET", "/orders/latest", "high"), signals(report))
+
+    def test_gin_and_echo_group_middleware(self):
+        report = audit({"routes.go": (
+            "package main\n"
+            "import (\n"
+            "    \"github.com/gin-gonic/gin\"\n"
+            "    \"github.com/labstack/echo/v4\"\n"
+            ")\n"
+            "func routes() {\n"
+            "    g := gin.Default()\n"
+            "    admin := g.Group(\"/admin\", authRequired)\n"
+            "    admin.GET(\"/users/:id\", showUser)\n"
+            "    g.DELETE(\"/admin/users/:id\", deleteUser)\n"
+            "    e := echo.New()\n"
+            "    secure := e.Group(\"/reports\", requireToken)\n"
+            "    secure.POST(\"/:reportId\", publishReport)\n"
+            "    e.GET(\"/login\", loginPage)\n"
+            "}\n"
+        )})
+        rows = {(r["framework"], r["method"], r["path"]): r["guards"] for r in report["routes"]}
+        self.assertEqual(rows[("go-gin", "GET", "/admin/users/:id")], ["authRequired"])
+        self.assertEqual(rows[("go-echo", "POST", "/reports/:reportId")], ["requireToken"])
+        self.assertEqual(rows[("go-echo", "GET", "/login")], [])
+        self.assertIn(("DELETE", "/admin/users/:id", "high"), signals(report))
+        self.assertEqual(report["by_framework"], {"go-echo": 2, "go-gin": 2})
+
+    def test_go_files_without_a_router_add_nothing(self):
+        report = audit({"worker.go": "package main\nfunc main() { run() }\n",
+                        "go.mod": "module example.com/x\n\ngo 1.22\n"})
+        self.assertEqual((report["route_count"], report["findings"]), (0, []))
+
+
 class RobustnessTest(unittest.TestCase):
     def test_syntax_error_is_counted_not_raised(self):
         report = audit({"broken.py": "def (:\n", "ok.js": "const app=require('express')()\napp.get('/x/:id',h)\n"})
