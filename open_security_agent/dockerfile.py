@@ -1,0 +1,289 @@
+"""Review a Dockerfile's final stage without building or running it.
+
+Dockerfiles are inventoried by `discover` because they say how an image is produced, but the
+build itself is never read: the review names the declarations a reviewer must confirm, never a
+confirmed weakness. Only the final stage is checked, because that is the image the build tags;
+an earlier stage that runs as root only prepares files.
+"""
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+from .finding import relative_location
+from .inputs import is_link, read_scoped
+
+SCHEMA = "open-security-agent/dockerfile@1"
+DIR_SCHEMA = "open-security-agent/dockerfiles@1"
+MAX_BYTES = 512 * 1024
+MAX_FILES = 1000
+MAX_FINDINGS = 2000
+SKIP_DIRS = frozenset({
+    ".git", ".hg", ".svn", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", "__pycache__",
+    "node_modules", "vendor", "venv", ".venv", "site-packages", ".next", "dist", "build", "target",
+})
+RULES = {
+    "root-user": ("medium", "CWE-250",
+                  "Create a dedicated user and switch to it with USER before the final CMD."),
+    "remote-add": ("medium", "CWE-494",
+                   "Use COPY for local files, or download and verify a checksum before extracting."),
+    "unpinned-base-image": ("low", "CWE-829",
+                            "Pin the base image to a version tag instead of an implicit or floating one."),
+    "base-image-digest": ("low", "CWE-829",
+                          "Pin the base image by digest (image@sha256:<64 hex>) so a rebuild uses the same bytes."),
+    "curl-pipe-shell": ("high", "CWE-494",
+                        "Download the script, verify its checksum, and run the reviewed file instead of piping it to a shell."),
+}
+REMOTE_URL = re.compile(r"^(?:https?|git\+https?)://", re.IGNORECASE)
+JSON_FIRST = re.compile(r'\[\s*"([^"]{1,512})"')
+SHELL_PIPE = re.compile(r"\b(?:curl|wget)\b[^|;&]{0,400}\|\s*(?:sudo\s+(?:-E\s+)?)?(?:\S*/)?(?:ba|z|da|k)?sh\b",
+                        re.IGNORECASE)
+ROOT_USERS = frozenset({"0", "root"})
+
+
+def _instructions(text):
+    """Yield (instruction, argument, line, joined) with continuations joined and comment lines dropped.
+
+    Only whole-line comments are removed: `RUN echo #` is Docker's own text, not a comment. A
+    backslash inside a quoted string still continues the line, which Docker also does.
+    """
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        start = index + 1
+        line = lines[index]
+        index += 1
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = [line.rstrip()]
+        while parts[-1].endswith("\\") and index < len(lines):
+            parts[-1] = parts[-1][:-1]
+            parts.append(lines[index].rstrip())
+            index += 1
+        joined = " ".join(part.strip() for part in parts).strip()
+        head, _, argument = joined.partition(" ")
+        yield head.upper(), argument.strip(), start, joined
+
+
+def _from_target(argument):
+    """The image a FROM names and, when present, the stage alias it declares."""
+    tokens = [token for token in argument.split() if not token.startswith("--")]
+    if not tokens:
+        return "", None
+    alias = None
+    for position, token in enumerate(tokens):
+        if token.upper() == "AS" and position + 1 < len(tokens):
+            alias = tokens[position + 1]
+    return tokens[0], alias
+
+
+def _is_stage_reference(image, aliases):
+    return image.lower() in aliases and "@" not in image and "/" not in image
+
+
+def _add_source(argument):
+    """The first ADD source, in shell or JSON form."""
+    argument = argument.strip()
+    match = JSON_FIRST.match(argument)
+    if match:
+        return match.group(1)
+    if argument.startswith("["):
+        try:
+            values = json.loads(argument)
+        except json.JSONDecodeError:
+            return None
+        return values[0] if values and isinstance(values[0], str) else None
+    return argument.split()[0] if argument else None
+
+
+def _unquoted(text):
+    """The text with quoted segments blanked, so `RUN echo 'curl x | sh'` is not a pipeline.
+
+    Indices are preserved, so a match still points at the same characters of the original line.
+    """
+    out = list(text)
+    quote = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            out[index] = " "
+            if char == "\\" and index + 1 < len(text):
+                out[index + 1] = " "
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+            out[index] = " "
+        index += 1
+    return "".join(out)
+
+
+def _finding(rule, path, line, observed):
+    severity, cwe, guidance = RULES[rule]
+    return {"rule": rule, "severity": severity, "cwe": cwe, "path": path, "line": line,
+            "observed": observed[:160], "guidance": guidance}
+
+
+def _check_from(findings, path, stage, aliases, image_digests):
+    image = stage["image"]
+    if not image or "$" in image or _is_stage_reference(image, aliases):
+        return
+    if "@sha256:" in image:
+        return
+    reference = image.rsplit("/", 1)[-1]
+    tag = reference.rsplit(":", 1)[1] if ":" in reference else None
+    if tag is None or tag.lower() == "latest":
+        findings.append(_finding("unpinned-base-image", path, stage["line"], image))
+    elif image_digests:
+        findings.append(_finding("base-image-digest", path, stage["line"], image))
+
+
+def _check_user(findings, path, stage):
+    user = None
+    for instruction, argument, line in stage["instructions"]:
+        if instruction == "USER":
+            user = argument.strip()
+            user_line = line
+    if user is None:
+        findings.append(_finding("root-user", path, stage["line"], "unset"))
+        return
+    name = user.split(":", 1)[0].strip().lower()
+    if name in ROOT_USERS or (name.isdigit() and int(name) == 0):
+        findings.append(_finding("root-user", path, user_line, user))
+
+
+def analyze(raw, path=None, *, image_digests=False):
+    """Check one Dockerfile's final stage."""
+    if len(raw) > MAX_BYTES:
+        raise ValueError(f"Input exceeds {MAX_BYTES} bytes")
+    text = raw.decode("utf-8", "replace")
+    stages = []
+    aliases = set()
+    final = None
+    for instruction, argument, line, _ in _instructions(text):
+        if instruction == "FROM":
+            image, alias = _from_target(argument)
+            final = {"image": image, "line": line, "instructions": []}
+            stages.append(final)
+            if alias:
+                aliases.add(alias.lower())
+        elif final is not None:
+            final["instructions"].append((instruction, argument, line))
+    findings = []
+    if final is not None:
+        _check_from(findings, path, final, aliases, image_digests)
+        _check_user(findings, path, final)
+        for instruction, argument, line in final["instructions"]:
+            if instruction == "ADD":
+                source = _add_source(argument)
+                if source and REMOTE_URL.match(source):
+                    findings.append(_finding("remote-add", path, line, source))
+            elif instruction == "RUN":
+                match = SHELL_PIPE.search(_unquoted(argument))
+                if match:
+                    findings.append(_finding("curl-pipe-shell", path, line, argument[match.start():match.end()]))
+    if len(findings) > MAX_FINDINGS:
+        raise ValueError("Too many findings for one Dockerfile")
+    findings.sort(key=lambda row: (row["line"], row["rule"]))
+    by_rule = {}
+    for row in findings:
+        by_rule[row["rule"]] = by_rule.get(row["rule"], 0) + 1
+    return {"schema": SCHEMA, "state": "needs-review", "path": path,
+            "source_sha256": hashlib.sha256(raw).hexdigest(),
+            "stages": len(stages), "final_stage": final["image"] if final else None,
+            "image_digests": image_digests, "by_rule": dict(sorted(by_rule.items())),
+            "findings": findings,
+            "basis": "Static review of the final build stage. Earlier stages are not checked, build "
+                     "arguments are not expanded, quoted text, include files and heredocs are not followed, "
+                     "and no image is built or run: each row names a declaration a reviewer must confirm."}
+
+
+def _dockerfile_name(name):
+    lowered = name.lower()
+    return lowered == "dockerfile" or lowered.startswith("dockerfile.") or lowered.endswith(".dockerfile")
+
+
+def audit_directory(scope, *, max_files=MAX_FILES, image_digests=False):
+    """Review every Dockerfile under a scoped directory without following symbolic links."""
+    if not (1 <= max_files <= MAX_FILES):
+        raise ValueError(f"max_files must be between 1 and {MAX_FILES}")
+    root = Path(scope)
+    if is_link(root) or not root.is_dir():
+        raise ValueError("The declared scope must be a real directory")
+    skipped = {"too-large": 0, "unreadable": 0, "symlink": 0, "binary": 0,
+               "unsupported-path": 0, "limit-reached": 0}
+    files_scanned = 0
+    findings = []
+    entries = []
+    files = []
+    for current, dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        kept = []
+        for dirname in sorted(dirnames):
+            candidate = current_path / dirname
+            if dirname in SKIP_DIRS:
+                continue
+            if is_link(candidate):
+                skipped["symlink"] += 1
+                continue
+            kept.append(dirname)
+        dirnames[:] = kept
+        for filename in sorted(filenames):
+            if not _dockerfile_name(filename):
+                continue
+            file_path = current_path / filename
+            if is_link(file_path):
+                skipped["symlink"] += 1
+                continue
+            rel = relative_location(file_path.relative_to(root).as_posix())
+            if rel is None:
+                skipped["unsupported-path"] += 1
+                continue
+            if files_scanned >= max_files:
+                skipped["limit-reached"] += 1
+                continue
+            try:
+                if file_path.stat().st_size > MAX_BYTES:
+                    skipped["too-large"] += 1
+                    continue
+                raw = read_scoped(root, rel, limit=MAX_BYTES)
+            except (OSError, ValueError):
+                skipped["unreadable"] += 1
+                continue
+            if b"\x00" in raw:
+                skipped["binary"] += 1
+                continue
+            files_scanned += 1
+            report = analyze(raw, rel, image_digests=image_digests)
+            entries.append(f"{rel}:{report['source_sha256']}")
+            findings.extend(report["findings"])
+            if report["findings"]:
+                files.append({"path": rel, "final_stage": report["final_stage"],
+                              "stages": report["stages"], "findings": report["findings"]})
+    if len(findings) > MAX_FINDINGS:
+        raise ValueError("Too many findings across the directory; narrow the scope")
+    by_rule = {}
+    for row in findings:
+        by_rule[row["rule"]] = by_rule.get(row["rule"], 0) + 1
+    limit_reached = skipped["limit-reached"]
+    return {
+        "schema": DIR_SCHEMA, "state": "needs-review",
+        "complete": not limit_reached,
+        "limits_reached": ["files"] if limit_reached else [],
+        "image_digests": image_digests,
+        "manifest_sha256": hashlib.sha256("\n".join(entries).encode()).hexdigest(),
+        "files_scanned": files_scanned,
+        "files_with_findings": len(files),
+        "files_skipped": {key: value for key, value in skipped.items() if value},
+        "by_rule": dict(sorted(by_rule.items())),
+        "findings": findings,
+        "files": files,
+        "basis": "Static review of the final stage of every Dockerfile in the scope. Earlier stages, "
+                 "build arguments, include files and heredocs are not resolved, and no image is built "
+                 "or run: each row names a declaration a reviewer must confirm.",
+    }

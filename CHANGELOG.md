@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `dockerfile` reviews the final stage of a Dockerfile, or of every Dockerfile under `--scope`, and `assess` runs it with the other analyzers: no `USER` instruction or `USER root`/`0`, `ADD` from a remote URL, a base image with no tag or `:latest` (`--image-digests` adds a tag without a digest), and `curl`/`wget` piped into a shell. Line continuations, comments, JSON-form `ADD`, multi-stage builds and stage references are handled; only the final stage is checked, and quoted text is not followed.
+
 ## 0.14.0 (2026-12-08)
 
 Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).

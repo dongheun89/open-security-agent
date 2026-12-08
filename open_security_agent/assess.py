@@ -8,8 +8,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (__version__, agent_config, crypto_inventory, discover, finding, host_evidence, manifests, route_audit,
-               risk_exceptions, sigma_check, skill_audit, taint_slice)
+from . import (__version__, agent_config, crypto_inventory, discover, dockerfile, finding, host_evidence, manifests,
+               route_audit, risk_exceptions, sigma_check, skill_audit, taint_slice)
 from .inputs import is_link, read_bounded, read_scoped
 
 SCHEMA = "open-security-agent/assessment@1"
@@ -160,6 +160,14 @@ STRUCTURALLY_REVIEWED = frozenset({
 })
 
 
+def _dockerfiles(collector, report):
+    for f in report["findings"]:
+        collector.add(
+            "dockerfile", f"dockerfile-{f['rule']}", f["severity"], (f["path"], f["line"], f["rule"]),
+            cwe=f["cwe"], path=collector.p(f["path"]), line=f["line"], title_detail=f["observed"],
+            detail={"rule": f["rule"], "guidance": f["guidance"]})
+
+
 def _skills(collector, report, parsed=frozenset()):
     for f in report["findings"]:
         if f["path"] in parsed and f["signal"] in STRUCTURALLY_REVIEWED:
@@ -223,6 +231,7 @@ def path_prefix(value):
 LIMITS = {
     "max_manifest_files": manifests.MAX_FILES,
     "max_skill_file_kb": skill_audit.MAX_BYTES // 1024,
+    "max_dockerfiles": dockerfile.MAX_FILES,
 }
 
 
@@ -276,6 +285,9 @@ def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=No
         k8s = manifests.review_directory(root, max_files=caps["max_manifest_files"])
         record("review-manifests", k8s, "files_read")
         _manifests(collector, k8s)
+        docker = dockerfile.audit_directory(root, max_files=caps["max_dockerfiles"])
+        record("dockerfile", docker)
+        _dockerfiles(collector, docker)
     harness = agent_config.audit_agent_config(root)
     if harness["files_scanned"] or harness["files_skipped"]:
         record("agent-config", harness)
