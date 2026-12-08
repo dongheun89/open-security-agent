@@ -8,7 +8,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (__version__, agent_config, crypto_inventory, discover, finding, manifests, route_audit,
+from . import (__version__, agent_config, crypto_inventory, discover, finding, host_evidence, manifests, route_audit,
                risk_exceptions, sigma_check, skill_audit, taint_slice)
 from .inputs import is_link, read_bounded, read_scoped
 
@@ -33,7 +33,7 @@ def _now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _file_manifest(root):
+def _file_manifest(root, prefix=""):
     """Relative path -> SHA-256 for the source and configuration files under the scope."""
     files = {}
     truncated = False
@@ -52,7 +52,7 @@ def _file_manifest(root):
                 break
             try:
                 content = read_scoped(root, path.relative_to(root).as_posix(), limit=8 * 1024 * 1024)
-                files[rel] = hashlib.sha256(content).hexdigest()
+                files[f"{prefix}/{rel}" if prefix else rel] = hashlib.sha256(content).hexdigest()
             except (OSError, ValueError):
                 continue
         if truncated:
@@ -61,9 +61,14 @@ def _file_manifest(root):
 
 
 class _Collector:
-    def __init__(self):
+    def __init__(self, prefix=""):
         self.findings = []
         self.seen = {}
+        self.prefix = prefix
+
+    def p(self, path):
+        """Path as seen from the repository root, so IDs and exceptions survive scanning one part at a time."""
+        return f"{self.prefix}/{path}" if self.prefix and path else path
 
     def add(self, analyzer, category, severity, key, *, cwe=None, path=None, line=None, title_detail=None, detail=None, extra=None):
         base = "|".join(str(part) for part in (analyzer, category, *key))
@@ -91,10 +96,10 @@ def _taint(collector, report):
         chain = " → ".join(f["chain"]) if f["chain"] else None
         collector.add(
             "taint-slice", f["category"], severity,
-            (f["sink"]["path"], f["source"]["path"], f["source"]["kind"], tuple(f["chain"])),
-            cwe=f["cwe"], path=f["sink"]["path"], line=f["sink"]["line"],
+            (collector.p(f["sink"]["path"]), collector.p(f["source"]["path"]), f["source"]["kind"], tuple(f["chain"])),
+            cwe=f["cwe"], path=collector.p(f["sink"]["path"]), line=f["sink"]["line"],
             title_detail=None,
-            detail={"source": f"{f['source']['path']}:{f['source']['line']}", "chain": chain,
+            detail={"source": f"{collector.p(f['source']['path'])}:{f['source']['line']}", "chain": chain,
                     "sanitizers": f["sanitizers"], "sanitized": f["sanitized"]})
 
 
@@ -103,15 +108,15 @@ def _routes(collector, report):
         category = "missing-auth-guard" if f["signal"] == "missing-neighbor-guard" else "guard-from-global-middleware"
         sibling = f.get("guarded_sibling") or {}
         collector.add(
-            "route-audit", category, f["severity"], (f["method"], f["path"], f["file"]),
-            cwe=f["cwe"], path=f["file"], line=f["line"], title_detail=f"{f['method']} {f['path']}",
+            "route-audit", category, f["severity"], (f["method"], f["path"], collector.p(f["file"])),
+            cwe=f["cwe"], path=collector.p(f["file"]), line=f["line"], title_detail=f"{f['method']} {f['path']}",
             detail={"guarded_sibling": f"{sibling.get('method', '')} {sibling.get('path', '')}".strip() or None,
                     "object_scoped": f["object_scoped"]})
 
 
 def _crypto(collector, report):
     for entry in report["files"]:
-        path = entry["path"]
+        path = collector.p(entry["path"])
         for signal in entry.get("misuse_signals", []):
             if "signal" not in signal:
                 continue
@@ -124,6 +129,8 @@ def _crypto(collector, report):
         for cand in entry.get("candidates", []):
             if cand.get("in_comment") or cand["class"] not in ("classically-weak", "quantum-vulnerable", "pre-standard-post-quantum"):
                 continue
+            if cand["class"] == "classically-weak" and cand.get("protocol_required"):
+                continue  # the remote protocol fixes the algorithm; nothing in this code can change it
             grouped.setdefault((cand["class"], cand["algorithm"]), []).append(cand["line"])
         for (klass, algorithm), lines in sorted(grouped.items()):
             category = {"classically-weak": "weak-algorithm", "quantum-vulnerable": "post-quantum-migration",
@@ -140,8 +147,8 @@ def _manifests(collector, report):
         for row in obj["review"]:
             collector.add(
                 "review-manifests", "kubernetes-misconfiguration", "medium",
-                (obj["path"], obj["resource"], row["rule"], row["at"]),
-                path=obj["path"], line=None, title_detail=f"{row['rule']} {obj['resource']}",
+                (collector.p(obj["path"]), obj["resource"], row["rule"], row["at"]),
+                path=collector.p(obj["path"]), line=None, title_detail=f"{row['rule']} {obj['resource']}",
                 detail={"rule": row["rule"], "field": row["at"], "observed": row.get("observed"),
                         "guidance": row.get("guidance")})
 
@@ -158,16 +165,16 @@ def _skills(collector, report, parsed=frozenset()):
         if f["path"] in parsed and f["signal"] in STRUCTURALLY_REVIEWED:
             continue
         collector.add(
-            "skill-audit", "agent-skill-supply-chain", f["severity"], (f["path"], f["signal"]),
-            cwe=f["cwe"], path=f["path"], line=f["line"], title_detail=None,
+            "skill-audit", "agent-skill-supply-chain", f["severity"], (collector.p(f["path"]), f["signal"]),
+            cwe=f["cwe"], path=collector.p(f["path"]), line=f["line"], title_detail=None,
             detail={"signal": f["signal"], "guidance": f["guidance"]})
 
 
 def _agent_config(collector, report):
     for f in report["findings"]:
         collector.add(
-            "agent-config", f["category"], f["severity"], (f["path"], f["rule"], f["key"]),
-            cwe=f["cwe"], path=f["path"], line=f["line"], title_detail=f["subject"],
+            "agent-config", f["category"], f["severity"], (collector.p(f["path"]), f["rule"], f["key"]),
+            cwe=f["cwe"], path=collector.p(f["path"]), line=f["line"], title_detail=f["subject"],
             detail={"rule": f["rule"], "guidance": f["guidance"]})
 
 
@@ -177,9 +184,22 @@ def _sigma(collector, report):
             if check["state"] == "pass":
                 continue
             collector.add(
-                "sigma-check", "detection-rule-quality", "low", (rule["path"], rule.get("rule_id"), check["rule"]),
-                path=rule["path"], line=None, title_detail=f"{check['rule']} {rule.get('rule_id') or ''}".strip(),
+                "sigma-check", "detection-rule-quality", "low", (collector.p(rule["path"]), rule.get("rule_id"), check["rule"]),
+                path=collector.p(rule["path"]), line=None, title_detail=f"{check['rule']} {rule.get('rule_id') or ''}".strip(),
                 detail={"check": check["rule"], "guidance": check["guidance"]})
+
+
+def _host(collector, report, files):
+    """Findings from host-evidence@1. Each source gets a pseudo-path and its hash in the file manifest,
+    so a later run confirms a fix only when the collected command output changed."""
+    host = report.get("host") or "host"
+    for source, digest in report.get("sources", {}).items():
+        files[f"host:{host}/{source}"] = digest
+    for f in report["findings"]:
+        path = f"host:{host}/{f['source']}"
+        collector.add("host-evidence", "host-configuration", f["severity"], (path, f["rule"]),
+                      cwe=f.get("cwe"), path=path, line=f.get("line"), title_detail=f["setting"],
+                      detail={"rule": f["rule"], "guidance": f["guidance"]})
 
 
 def _scanner(collector, tool, report):
@@ -190,47 +210,83 @@ def _scanner(collector, tool, report):
             detail={"rule": f.get("rule"), "component": f.get("component") or None})
 
 
-def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None):
+def path_prefix(value):
+    """Validate a repository-relative prefix such as `apps/api` (no absolute path, no `..`)."""
+    if not value:
+        return ""
+    clean = value.strip().strip("/")
+    if not clean or finding.relative_location(clean) != clean:
+        raise ValueError("--path-prefix must be a relative path inside the repository, such as apps/api")
+    return clean
+
+
+LIMITS = {
+    "max_manifest_files": manifests.MAX_FILES,
+    "max_skill_file_kb": skill_audit.MAX_BYTES // 1024,
+}
+
+
+APP_ANALYZERS = frozenset({"route-audit", "taint-slice", "crypto-inventory", "review-manifests", "sigma-check"})
+
+
+def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None, prefix="",
+           limits=None, harness_only=False, host_reports=()):
     """Run the static analyzers on `scope` and return one normalized assessment.
 
     `exceptions` is an `exceptions@1` document of accepted risks; matching findings stay listed but leave
-    the actionable count while their exception is active.
+    the actionable count while their exception is active. `prefix` is the scope's path from the repository
+    root: finding paths and IDs then match a whole-repository scan, so exceptions survive a per-part scan.
+    `limits` overrides the caps in LIMITS; the assessment records each analyzer limit that was reached.
+    `harness_only` runs only agent-config and skill-audit (used for the repository root in `assess_split`).
     """
     entries = risk_exceptions.load(exceptions, as_of=as_of) if exceptions is not None else None
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
-    collector = _Collector()
+    prefix = path_prefix(prefix)
+    caps = dict(LIMITS)
+    for key, value in (limits or {}).items():
+        if key not in caps:
+            raise ValueError(f"Unknown limit: {key}")
+        if value is not None:
+            caps[key] = int(value)
+    collector = _Collector(prefix)
     analyzers = []
 
     def record(analyzer, report, files_key="files_scanned"):
-        analyzers.append({"analyzer": analyzer, "files_scanned": report.get(files_key),
-                          "complete": bool(report.get("complete", True))})
+        complete = bool(report.get("complete", True))
+        limits = list(report.get("limits_reached") or [])
+        if not complete and not limits and (report.get("files_skipped") or {}).get("limit-reached"):
+            limits = ["files"]
+        analyzers.append({"analyzer": analyzer, "files_scanned": report.get(files_key), "complete": complete,
+                          "limits_reached": limits})
 
     profile = discover.discover_repository(root)
     record("discover", profile)
-    routes = route_audit.audit_routes(root)
-    record("route-audit", routes)
-    _routes(collector, routes)
-    taint = taint_slice.slice_repository(root)
-    record("taint-slice", taint)
-    _taint(collector, taint)
-    crypto = crypto_inventory.inventory_directory(root, production_only=True)
-    record("crypto-inventory", crypto)
-    _crypto(collector, crypto)
-    k8s = manifests.review_directory(root)
-    record("review-manifests", k8s, "files_read")
-    _manifests(collector, k8s)
+    if not harness_only:
+        routes = route_audit.audit_routes(root)
+        record("route-audit", routes)
+        _routes(collector, routes)
+        taint = taint_slice.slice_repository(root)
+        record("taint-slice", taint)
+        _taint(collector, taint)
+        crypto = crypto_inventory.inventory_directory(root, production_only=True)
+        record("crypto-inventory", crypto)
+        _crypto(collector, crypto)
+        k8s = manifests.review_directory(root, max_files=caps["max_manifest_files"])
+        record("review-manifests", k8s, "files_read")
+        _manifests(collector, k8s)
     harness = agent_config.audit_agent_config(root)
     if harness["files_scanned"] or harness["files_skipped"]:
         record("agent-config", harness)
         _agent_config(collector, harness)
     agent_paths = _agent_config_paths(root)
-    skills = skill_audit.audit_skills_directory(root, only=agent_paths) if agent_paths else None
+    skills = (skill_audit.audit_skills_directory(root, only=agent_paths, max_file_bytes=caps["max_skill_file_kb"] * 1024)
+              if agent_paths else None)
     if skills is not None:
         record("skill-audit", skills)
         _skills(collector, skills, parsed={f["path"] for f in harness["files"]})
-    sigma = sigma_check.validate_sigma_directory(root)
+    sigma = sigma_check.validate_sigma_directory(root) if not harness_only else {"rules_checked": 0}
     if sigma["rules_checked"]:
         # Other YAML in an application (CI files, templates) is not a Sigma rule; only the file limit makes it incomplete.
         sigma = dict(sigma, complete="limit-reached" not in sigma.get("files_skipped", {}))
@@ -244,22 +300,119 @@ def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=No
                           "input_sha256": report["input_sha256"]})
         _scanner(collector, tool, report)
 
-    files, manifest_truncated = _file_manifest(root)
+    files, manifest_truncated = _file_manifest(root, prefix)
+    if host_reports:
+        analyzers.append({"analyzer": "host-evidence", "files_scanned": None, "complete": True, "limits_reached": []})
+        for report in host_reports:
+            _host(collector, report, files)
     severity_order = {s: i for i, s in enumerate(SEVERITIES)}
     collector.findings.sort(key=lambda f: (severity_order[f["severity"]], f["category"], f["path"] or "", f["line"] or 0))
     exception_block = risk_exceptions.apply(collector.findings, entries, as_of=as_of) if entries is not None else None
     result = {
         "schema": SCHEMA,
         "tool_version": __version__,
-        "target": {"name": name or root.resolve().name, "revision": revision, "stacks": profile["stacks"]},
+        "target": {"name": name or root.resolve().name, "revision": revision, "stacks": profile["stacks"],
+                   "path_prefix": prefix or None},
         "generated_at": _now(),
         "analyzers": analyzers,
         "complete": all(a["complete"] for a in analyzers) and not manifest_truncated,
+        "limits_reached": [f'{a["analyzer"]}: {limit}' for a in analyzers for limit in a.get("limits_reached", [])]
+        + ([f"file-manifest: files>{MAX_MANIFEST_FILES}"] if manifest_truncated else []),
         "files": files,
         "summary": summarize(collector.findings),
         "findings": collector.findings,
         "basis": "Static analysis of the declared directory. Findings are review candidates with a location; "
                  "they do not prove that an attack succeeds against a running system.",
+    }
+    if exception_block is not None:
+        result["exceptions"] = exception_block
+    return result
+
+
+ROOT_PART = "(root)"
+
+
+def split_parts(root, specs):
+    """Expand `apps/*,packages` style specs into existing, distinct directories relative to `root`."""
+    root = Path(root)
+    parts = []
+    for spec in specs:
+        spec = spec.strip().strip("/")
+        if not spec or spec.startswith("..") or Path(spec).is_absolute():
+            raise ValueError(f"--split entries must be relative directories inside --scope: {spec!r}")
+        matches = sorted(p for p in root.glob(spec) if p.is_dir() and not is_link(p))
+        if not matches:
+            raise ValueError(f"--split entry matched no directory: {spec}")
+        for match in matches:
+            rel = path_prefix(match.relative_to(root).as_posix())
+            if rel and rel not in parts:
+                parts.append(rel)
+    for a in parts:
+        for b in parts:
+            if a != b and b.startswith(a + "/"):
+                raise ValueError(f"--split parts overlap: {a} contains {b}")
+    return parts
+
+
+def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None,
+                 limits=None, host_reports=()):
+    """Assess each part of a monorepo on its own and merge the results into one assessment.
+
+    Each part keeps the analyzer limits to itself, so one large app cannot make the whole run incomplete.
+    The repository root gets an agent-harness pass (agent-config, skill-audit) for root-level agent files.
+    Finding IDs use paths from the repository root, so they match a whole-repository scan.
+    """
+    entries = risk_exceptions.load(exceptions, as_of=as_of) if exceptions is not None else None
+    root = Path(scope)
+    if is_link(root) or not root.is_dir():
+        raise ValueError("The declared scope must be a real directory")
+    parts = split_parts(root, specs)
+    runs = [(part, assess(root / part, prefix=part, limits=limits)) for part in parts]
+    runs.append((ROOT_PART, assess(root, harness_only=True, limits=limits)))
+    findings, seen, analyzers, stacks = [], set(), [], set()
+    for part, report in runs:
+        stacks.update(report["target"]["stacks"])
+        for entry in report["analyzers"]:
+            analyzers.append(dict(entry, part=part))
+        for f in report["findings"]:
+            if f["id"] not in seen:  # the root pass also sees agent files inside the parts
+                seen.add(f["id"])
+                findings.append(dict(f, part=part))
+    collector = _Collector()
+    for tool, raw in scanner_exports:
+        if tool not in SCANNERS:
+            raise ValueError(f"Unsupported scanner export: {tool}")
+        report = finding.scan(tool, raw)
+        analyzers.append({"analyzer": f"scan:{tool}", "files_scanned": None, "complete": True,
+                          "input_sha256": report["input_sha256"], "part": ROOT_PART})
+        _scanner(collector, tool, report)
+    findings.extend(dict(f, part=ROOT_PART) for f in collector.findings)
+    files, manifest_truncated = _file_manifest(root)
+    if host_reports:
+        analyzers.append({"analyzer": "host-evidence", "files_scanned": None, "complete": True, "limits_reached": [],
+                          "part": ROOT_PART})
+        host_collector = _Collector()
+        for report in host_reports:
+            _host(host_collector, report, files)
+        findings.extend(dict(f, part=ROOT_PART) for f in host_collector.findings)
+    severity_order = {s: i for i, s in enumerate(SEVERITIES)}
+    findings.sort(key=lambda f: (severity_order[f["severity"]], f["category"], f["path"] or "", f["line"] or 0))
+    exception_block = risk_exceptions.apply(findings, entries, as_of=as_of) if entries is not None else None
+    result = {
+        "schema": SCHEMA,
+        "tool_version": __version__,
+        "target": {"name": name or root.resolve().name, "revision": revision, "stacks": sorted(stacks),
+                   "path_prefix": None, "parts": parts + [ROOT_PART]},
+        "generated_at": _now(),
+        "analyzers": analyzers,
+        "complete": all(a["complete"] for a in analyzers) and not manifest_truncated,
+        "limits_reached": [f'{a["part"]} {a["analyzer"]}: {limit}' for a in analyzers for limit in a.get("limits_reached", [])]
+        + ([f"file-manifest: files>{MAX_MANIFEST_FILES}"] if manifest_truncated else []),
+        "files": files,
+        "summary": summarize(findings),
+        "findings": findings,
+        "basis": "Static analysis of each declared part of the repository, merged. Findings are review candidates "
+                 "with a location; they do not prove that an attack succeeds against a running system.",
     }
     if exception_block is not None:
         result["exceptions"] = exception_block
@@ -307,8 +460,34 @@ def load(path):
     return data
 
 
+# These differences change what a finding ID means, so no closure between the two runs can be confirmed.
+GLOBAL_LIMITS = ("target-name-differs", "analyzer-set-differs", "tool-version-differs")
+
+
+def _incomplete_analyzers(before, after):
+    """Analyzers that did not finish in either run, with the limit each one reached."""
+    rows = {}
+    for label, data in (("before", before), ("after", after)):
+        for entry in data.get("analyzers", []):
+            if entry.get("complete", True):
+                continue
+            key = (entry["analyzer"], entry.get("part"))
+            row = rows.setdefault(key, {"analyzer": entry["analyzer"], "part": entry.get("part"), "before": False,
+                                        "after": False, "limits_reached": []})
+            row[label] = True
+            for limit in entry.get("limits_reached") or []:
+                if limit not in row["limits_reached"]:
+                    row["limits_reached"].append(limit)
+    return sorted(rows.values(), key=lambda r: (r["analyzer"], r["part"] or ""))
+
+
 def compare(before, after):
-    """Match finding IDs across runs and check the file evidence for each closure."""
+    """Match finding IDs across runs and check the file evidence for each closure.
+
+    Completeness is judged per analyzer: an analyzer that stopped at a limit only limits the closures of its
+    own findings. An incomplete `discover` or `review-manifests` run that produced no finding no longer hides
+    the fixes the other analyzers can confirm.
+    """
     for label, data in (("before", before), ("after", after)):
         if data.get("schema") != SCHEMA:
             raise ValueError(f"{label}: expected {SCHEMA}")
@@ -318,20 +497,29 @@ def compare(before, after):
     warnings = []
     if before["target"]["name"] != after["target"]["name"]:
         warnings.append("target-name-differs")
-    if {a["analyzer"] for a in before["analyzers"]} != {a["analyzer"] for a in after["analyzers"]}:
+    if ({(a["analyzer"], a.get("part")) for a in before["analyzers"]}
+            != {(a["analyzer"], a.get("part")) for a in after["analyzers"]}):
         warnings.append("analyzer-set-differs")
-    if not before.get("complete") or not after.get("complete"):
+    incomplete = _incomplete_analyzers(before, after)
+    if incomplete or not before.get("complete") or not after.get("complete"):
         warnings.append("incomplete-scan")
     if before.get("tool_version") != after.get("tool_version"):
         warnings.append("tool-version-differs")
+    global_limit = [w for w in warnings if w in GLOBAL_LIMITS]
+    if (not before.get("complete") or not after.get("complete")) and not incomplete:
+        # Incomplete with no analyzer to blame (the file manifest, or an older report): nothing is comparable.
+        global_limit.append("incomplete-scan")
+    limited_analyzers = {(row["analyzer"], row["part"]) for row in incomplete}
     confirmed, unverified, still_open = [], [], []
     for f in before["findings"]:
         if f["id"] in after_ids:
             still_open.append(f)
             continue
         path = f.get("path")
-        if warnings:
+        if global_limit:
             evidence = "comparison-limited"
+        elif (f["analyzer"], f.get("part")) in limited_analyzers:
+            evidence = "analyzer-incomplete"
         elif not path or not before_files.get(path) or not after_files.get(path):
             evidence = "missing-file-evidence"
         elif before_files[path] == after_files[path]:
@@ -356,12 +544,28 @@ def compare(before, after):
                 row[name] += 1
         return dict(sorted(table.items(), key=lambda kv: (-kv[1]["before"], kv[0])))
 
+    def is_actionable(f):
+        return f["severity"] != "info" and not risk_exceptions.accepted(f)
+
     def actionable(items):
-        return sum(1 for f in items if f["severity"] != "info" and not risk_exceptions.accepted(f))
+        return sum(1 for f in items if is_actionable(f))
 
     actionable_before = actionable(before["findings"])
+    # The rate only counts findings whose closure could be checked at all.
+    comparable_before = 0 if global_limit else sum(
+        1 for f in before["findings"] if is_actionable(f) and (f["analyzer"], f.get("part")) not in limited_analyzers)
     actionable_fixed = actionable(confirmed)
     changed_files = sorted(p for p in set(before_files) | set(after_files) if before_files.get(p) != after_files.get(p))
+    if global_limit:
+        verification = {"state": "not-verifiable", "reasons": global_limit}
+    elif comparable_before < actionable_before:
+        verification = {"state": "partial", "reasons": [
+            f"{row['part'] + ' ' if row['part'] else ''}{row['analyzer']}: {', '.join(row['limits_reached']) or 'limit reached'}"
+            for row in incomplete]}
+    else:
+        verification = {"state": "verified", "reasons": []}
+    verification.update({"actionable_before": actionable_before, "comparable": comparable_before,
+                         "not_verifiable": actionable_before - comparable_before})
     return {
         "schema": COMPARE_SCHEMA,
         "generated_at": _now(),
@@ -371,9 +575,12 @@ def compare(before, after):
         "after": {"generated_at": after["generated_at"], "revision": after["target"].get("revision"),
                   "total": len(after["findings"]), "actionable": actionable(after["findings"])},
         "counts": {"fixed": len(confirmed), "fixed_unverified": len(unverified),
-                   "still_open": len(still_open), "new": len(new)},
+                   "still_open": len(still_open), "still_open_actionable": actionable(still_open),
+                   "new": len(new), "new_actionable": actionable(new)},
         "accepted_risk": sum(1 for f in after["findings"] if risk_exceptions.accepted(f)),
-        "fix_rate": round(100 * actionable_fixed / actionable_before, 1) if actionable_before and not warnings else None,
+        "fix_rate": round(100 * actionable_fixed / comparable_before, 1) if comparable_before else None,
+        "verification": verification,
+        "incomplete_analyzers": incomplete,
         "by_severity": {"before": by_severity(before["findings"]), "fixed": by_severity(confirmed),
                         "open": by_severity(still_open), "new": by_severity(new)},
         "by_category": by_category(("before", before["findings"]), ("fixed", confirmed), ("open", still_open), ("new", new)),
@@ -384,6 +591,7 @@ def compare(before, after):
         "still_open": still_open,
         "new": new,
         "basis": "Static closure requires comparable assessments, disappearance of the finding and different "
-                 "recorded hashes for its file. The rate uses actionable baseline findings as its denominator. "
+                 "recorded hashes for its file. The rate uses the actionable baseline findings whose analyzer finished "
+                 "in both runs as its denominator; `verification` lists what could not be checked and why. "
                  "Confirm behavior separately with a regression test.",
     }

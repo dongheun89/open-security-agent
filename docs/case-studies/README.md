@@ -8,6 +8,8 @@ Each target was cloned with `git clone --depth 1` and the commit recorded. Targe
 
 ## Studies
 
+The [first production pilot](first-production-pilot.md) (2026-12-07, version 0.13.0) ran on private software, so it reports aggregate numbers only: precision by finding group, coverage against five auditor agents and the production host, and each toolkit change it caused.
+
 | Study | Target | Pinned commit | Commands | Headline numbers |
 | --- | --- | --- | --- | --- |
 | [Kubernetes policy review](kubernetes-goat.md) | [madhuakula/kubernetes-goat](https://github.com/madhuakula/kubernetes-goat) | `723a0db478f050d173d23b4ce5044b65bce0bdd0` | `review --profile linux-policy` | 14 workloads and 17 containers reviewed. 285 observations: 89 review, 196 pass. 28 non-workload documents rejected, 5 Helm templates not parseable. |

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).
+
+### Added
+
+- `assess --split 'apps/*,packages'` assesses each part of a monorepo on its own and merges the parts into one assessment, with an agent-harness pass on the repository root. Findings and analyzers carry their `part`, and a limit in one part stays in that part.
+- `assess --path-prefix apps/api` records paths and finding IDs from the repository root when one part is scanned by hand, so accepted-risk exceptions keep matching.
+- `remediation-plan.md`, written by `assess` and by the new `remediation-plan` command (`--lang pt`): every actionable finding grouped by severity and type with location, ID and fix; planning items and accepted risks; what the scan does not cover; the delivery targets detected in the repository (GitHub Actions, GitLab CI, Docker, Compose, Kubernetes or Helm, Terraform, Ansible, Vercel, Netlify, Fly.io, nginx, deploy scripts); the steps that follow; and an approval request. The Red Team brief now presents the plan and waits for approval before changing code, and asks again before each production step.
+- `host-evidence` parses read-only `sshd -T`, `ufw status verbose` and `ss -tlnH` output into findings (password or root SSH login, keyboard-interactive and empty-password login, high `MaxAuthTries`, X11 forwarding, an inactive or allow-by-default firewall, data stores listening on every interface). `assess --host-evidence host.json` adds them; a host finding closes only when the collected output changed.
+- `--max-manifest-files` and `--max-skill-file-kb` on `assess`, and `limits_reached` on every analyzer and on the assessment.
+- Field cases `js-regexp-exec-clean` and `js-child-process-alias-cmdi` in `evaluation/vuln_benchmark.py` (taint-slice: 6 TP, 0 FP, 4 TN, 0 FN).
+
+### Changed
+
+- `fixes-report` judges completeness per analyzer (and per part). An analyzer that stopped at a limit only makes its own findings *not verifiable* (`fix_evidence: analyzer-incomplete`); the others still count. The rate's denominator is the actionable findings whose analyzer finished in both runs, and a new `verification` block says `verified`, `partial` or `not-verifiable` with the reasons. The headline shows *Not verifiable: the scan was incomplete* with the analyzer and limit instead of 0 fixed. *Still open* and *New* count actionable findings only (`still_open_actionable`, `new_actionable`).
+- `review-manifests` counts only files with a `kind` or `apiVersion` key toward its budget; other JSON and YAML is set aside by a byte check and no longer makes the run incomplete.
+- `skill-audit` reports a file above the read limit as an `unaudited-large-file` finding instead of marking the scan incomplete, and `.DS_Store`, `Thumbs.db` and `desktop.ini` as a low `os-metadata-file` finding.
+- `discover` is complete when every file was read; a full sample list of entry points or sinks is recorded in `limits_reached` but no longer makes it incomplete.
+- `taint-slice` treats a member `exec`/`spawn` call as command injection only when the receiver is bound to `child_process` or `shelljs` in the file, so `RegExp.prototype.exec` and `db.exec` are no longer reported.
+- `crypto-inventory` ignores algorithms excluded in cipher lists (`!MD5`, `-3des-cbc`), marks SHA-1 next to the Have I Been Pwned range API as protocol-required (no weak-algorithm finding in `assess`), and skips ignore files (`.gitignore`, `.dockerignore`, …).
+- README and the reports guide state what the scan does not cover.
+
 ## 0.13.0 (2026-12-07)
 
 ### Added

@@ -125,7 +125,7 @@ class ManifestDirectoryTest(unittest.TestCase):
         (root / "k8s/binding.json").write_text(json.dumps(BINDING))
         (root / "k8s/namespace.json").write_text(json.dumps({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "x"}}))
         (root / "k8s/package.json").write_text('{"name": "not-kubernetes"}')
-        (root / "k8s/broken.json").write_text("{not json")
+        (root / "k8s/broken.json").write_text('{"kind": not json')
         (root / "chart.yaml").write_text("kind: Pod\nmetadata:\n  name: {{ .Release.Name }}\n")
         return root
 

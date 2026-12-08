@@ -151,6 +151,24 @@ TAINT_CASES = (
             "});\n"
         ),
     }),
+    # Field case: RegExp.prototype.exec on a request header was reported as command injection.
+    ("js-regexp-exec-clean", False, {
+        "auth.ts": (
+            "app.get('/me', (req, res) => {\n"
+            "  const m = /^Bearer (.+)$/.exec(req.headers.authorization);\n"
+            "  const re = new RegExp('^[a-z]+$');\n"
+            "  return res.json({ ok: re.exec(req.query.name) !== null, token: m && m[1].length });\n"
+            "});\n"
+        ),
+    }),
+    ("js-child-process-alias-cmdi", True, {
+        "run.js": (
+            "const cp = require('node:child_process');\n"
+            "app.post('/run', (req, res) => {\n"
+            "  cp.exec('convert ' + req.body.file);\n"
+            "});\n"
+        ),
+    }),
 )
 
 

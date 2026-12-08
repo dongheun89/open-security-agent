@@ -57,7 +57,36 @@ Tests, documentation, translations, lockfiles, vendored and built files are skip
 
 Every finding has an identifier built from what it is and where it is (file, route, function chain, algorithm), not from its line number. Adding or moving code does not make a finding look fixed or new.
 
-Static closure requires a finding to disappear and the same path to have different recorded hashes. Missing hashes, deleted files and unchanged files go to the unverified list. A different target name, analyzer set, toolkit version or incomplete run withholds closure credit and the rate. Use the same declared project root and scanner settings for both runs.
+Static closure requires a finding to disappear and the same path to have different recorded hashes. Missing hashes, deleted files and unchanged files go to the unverified list. A different target name, analyzer set or toolkit version withholds closure credit and the rate for every finding. Use the same declared project root and scanner settings for both runs.
+
+Completeness is judged per analyzer. When one analyzer stops at a limit, only its own findings become *not verifiable*; fixes found by the analyzers that finished still count. The JSON carries a `verification` block (`verified`, `partial` or `not-verifiable`, the reasons, and how many actionable findings could be checked), and the report headline says *Not verifiable: the scan was incomplete* with the analyzer and limit instead of showing 0 fixed. *Still open* and *New* count actionable findings only; planning items are listed but not counted.
+
+## Limits, monorepos and parts
+
+Each analyzer reads within fixed budgets so a scan always ends. When a budget is reached, the analyzer is marked incomplete and `limits_reached` names it, for example `review-manifests: kubernetes-files>2000`. The command line prints the same list.
+
+- `--max-manifest-files N` raises the Kubernetes file budget. Only files with a `kind` or `apiVersion` key count toward it; `package.json`, translations and CI files are set aside by a byte check.
+- `--max-skill-file-kb N` raises the largest agent skill file read. A larger file becomes an `unaudited-large-file` finding to split or pin, not an incomplete scan.
+- `--split 'apps/*,packages,infra'` assesses each part on its own and merges them into one report, with an agent-harness pass on the repository root. A limit in one part stays in that part.
+- `--path-prefix apps/api` is for scanning one part by hand: paths and finding IDs then match a whole-repository scan, so accepted-risk exceptions keep applying.
+
+## The plan and the approval gate
+
+`assess` also writes `remediation-plan.md` (`--lang pt` for Portuguese): every actionable finding grouped by severity and type with its location, ID and fix; the planning items and accepted risks; what this scan does not cover; the delivery targets it detected (GitHub Actions, Dockerfiles, Compose, Kubernetes or Helm, Terraform, nginx, deploy scripts); and the steps that follow. It ends by asking the owner to approve. A coding agent following the Red Team brief presents this plan and waits for the answer before changing code, and asks again before each production step. Re-render it with `open-security-agent remediation-plan assessment.json --out plan.md`.
+
+## Host evidence
+
+The static analyzers do not see the running server. Collect read-only output on the host and parse it locally:
+
+```bash
+# on the server
+sshd -T > sshd.txt; ufw status verbose > ufw.txt; ss -tlnH > listening.txt
+# on your machine
+open-security-agent host-evidence --sshd sshd.txt --ufw ufw.txt --listening listening.txt --host prod > host.json
+open-security-agent assess --scope ./my-app --out ./reports/before --host-evidence host.json
+```
+
+It reports password and root SSH logins, keyboard-interactive and empty-password logins, an inactive or allow-by-default firewall, and data stores (PostgreSQL, Redis, MongoDB, Elasticsearch and others) listening on every interface. Each finding names the setting and the line it came from. A host finding counts as fixed only when the collected output changed and the setting is gone.
 
 Static closure percentage = 100 × actionable findings meeting these conditions / actionable findings at baseline. A zero denominator produces no percentage. A regression that passes on the fixed revision and fails on the baseline supplies separate behavioral evidence. Keep both outputs.
 

@@ -12,6 +12,7 @@ else:
 
 from open_security_agent import (
     agent_config as agent_configuration, assess as static_assess, assessment, authz_replay, coverage as review_coverage,
+    host_evidence as host_evidence_parser, remediation,
     crypto_evidence, crypto_inventory as crypto, finding, findings_ledger, public_response,
     review, route_audit as route_auditor, sigma_check as sigma_validator, soc_fusion,
     taint_slice as taint_slicer, telemetry,
@@ -295,6 +296,27 @@ def assess_files(files: dict[str, str], name: str = "mcp-bundle", revision: str 
         return static_assess.assess(root, name=name, revision=revision)
     finally:
         temp.cleanup()
+
+
+@app.tool(structured_output=True)
+def remediation_plan(assessment_json: str, lang: Literal["en", "pt"] = "en") -> dict[str, Any]:
+    """Markdown plan to approve before fixing: every finding, scan limits, delivery targets and an approval request."""
+    if len(assessment_json) > 16 * 1024 * 1024:
+        raise ValueError("Assessment exceeds 16 MiB")
+    data = finding.object_at(finding.parse(assessment_json.encode("utf-8")))
+    if data.get("schema") != static_assess.SCHEMA:
+        raise ValueError(f"Expected {static_assess.SCHEMA}")
+    return {"plan_markdown": remediation.plan_markdown(data, lang),
+            "delivery_targets": remediation.delivery_targets(data.get("files", {}))}
+
+
+@app.tool(structured_output=True)
+def host_evidence(sshd_t: str | None = None, ufw_status_verbose: str | None = None, ss_tln: str | None = None,
+                  host: str | None = None) -> dict[str, Any]:
+    """Parse read-only host command output (`sshd -T`, `ufw status verbose`, `ss -tlnH`) into host findings."""
+    inputs = {name: text.encode("utf-8") for name, text in (("sshd", sshd_t), ("ufw", ufw_status_verbose),
+                                                             ("listening", ss_tln)) if text}
+    return host_evidence_parser.collect(inputs, host=host)
 
 
 @app.tool(structured_output=True)

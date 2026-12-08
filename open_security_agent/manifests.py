@@ -8,6 +8,7 @@ Helm or Go templates are not rendered.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 from . import finding, review
@@ -54,7 +55,20 @@ def _review(doc, profile, image_digests=False):
     return None
 
 
-def review_directory(scope, *, profile="linux-policy", image_digests=False):
+MAX_CANDIDATES = 50000
+# A `kind` or `apiVersion` key, in JSON or YAML: Helm templates may lack apiVersion but still declare kind.
+KIND_KEY = re.compile(rb'(?m)(?:"(?:kind|apiVersion)"\s*:|^[ \t-]*(?:kind|apiVersion)\s*:)')
+LIMIT_CEILING = 10
+
+
+def review_directory(scope, *, profile="linux-policy", image_digests=False, max_files=MAX_FILES):
+    """Review every Kubernetes object under `scope`.
+
+    `max_files` caps the Kubernetes files read, not every JSON or YAML file: a file with no
+    `kind` or `apiVersion` key is set aside by a byte check before parsing and never counts.
+    """
+    if not (1 <= max_files <= MAX_FILES * LIMIT_CEILING):
+        raise ValueError(f"max_files must be between 1 and {MAX_FILES * LIMIT_CEILING}")
     root = Path(scope)
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
@@ -62,7 +76,8 @@ def review_directory(scope, *, profile="linux-policy", image_digests=False):
     skipped = {"yaml-needs-pyyaml": 0, "template": 0, "unparseable": 0, "too-large": 0, "unreadable": 0,
                "symlink": 0, "unsupported-path": 0, "not-kubernetes": 0, "limit-reached": 0}
     unsupported_kinds, rejected, objects, entries = {}, [], [], []
-    by_rule, files_read, rows = {}, 0, 0
+    by_rule, files_read, rows, candidates = {}, 0, 0, 0
+    limits = set()
     for current, dirnames, filenames in os.walk(root, followlinks=False):
         current_path = Path(current)
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not is_link(current_path / d))
@@ -78,12 +93,11 @@ def review_directory(scope, *, profile="linux-policy", image_digests=False):
             if rel is None:
                 skipped["unsupported-path"] += 1
                 continue
-            if suffix != ".json" and yaml is None:
-                skipped["yaml-needs-pyyaml"] += 1
-                continue
-            if files_read >= MAX_FILES or len(objects) >= MAX_OBJECTS or rows >= MAX_ROWS:
+            if candidates >= MAX_CANDIDATES:
                 skipped["limit-reached"] += 1
+                limits.add(f"candidate-files>{MAX_CANDIDATES}")
                 continue
+            candidates += 1
             try:
                 if path.stat().st_size > MAX_BYTES:
                     skipped["too-large"] += 1
@@ -91,6 +105,20 @@ def review_directory(scope, *, profile="linux-policy", image_digests=False):
                 raw = read_scoped(root, rel, limit=MAX_BYTES)
             except (OSError, ValueError):
                 skipped["unreadable"] += 1
+                continue
+            # package.json, translations and CI files are not Kubernetes; they neither parse nor count.
+            if not KIND_KEY.search(raw):
+                skipped["not-kubernetes"] += 1
+                continue
+            if suffix != ".json" and yaml is None:
+                skipped["yaml-needs-pyyaml"] += 1
+                continue
+            for label, used, cap in (("kubernetes-files", files_read, max_files), ("objects", len(objects), MAX_OBJECTS),
+                                     ("check-rows", rows, MAX_ROWS)):
+                if used >= cap:
+                    limits.add(f"{label}>{cap}")
+            if files_read >= max_files or len(objects) >= MAX_OBJECTS or rows >= MAX_ROWS:
+                skipped["limit-reached"] += 1
                 continue
             try:
                 documents = _documents(raw, suffix, yaml)
@@ -134,6 +162,7 @@ def review_directory(scope, *, profile="linux-policy", image_digests=False):
         "state": "needs-review", "image_digests": image_digests,
         "manifest_sha256": hashlib.sha256("\n".join(entries).encode()).hexdigest(),
         "complete": not skipped["limit-reached"] and not skipped["yaml-needs-pyyaml"],
+        "limits_reached": sorted(limits) + (["yaml-needs-pyyaml"] if skipped["yaml-needs-pyyaml"] else []),
         "yaml_support": yaml is not None,
         "files_read": files_read, "objects_reviewed": len(objects),
         "objects_with_review": sum(1 for obj in objects if obj["review"]),

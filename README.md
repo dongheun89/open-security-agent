@@ -25,7 +25,8 @@ Open `../osa-demo/findings-report.html` to see the findings for the sample Kuber
 pip install "open-security-agent[yaml]"
 
 open-security-agent assess --scope ./my-app --out ./reports/before --name "My App"
-# Review reports/before/findings-report.html and apply the agreed fixes in my-app.
+# Read reports/before/remediation-plan.md, approve the plan, then apply the fixes in my-app.
+# On a monorepo add --split 'apps/*,packages' so one large part cannot make the whole run incomplete.
 open-security-agent assess --scope ./my-app --out ./reports/after --name "My App"
 open-security-agent fixes-report --before reports/before/assessment.json --after reports/after/assessment.json --out reports/fixes-report.html
 ```
@@ -118,8 +119,8 @@ The analysis commands read local files inside a declared `--scope`, never run th
 
 | Area | Commands |
 | --- | --- |
-| Assessment and reports | `assess`, `findings-report`, `fixes-report`, `discover`, `assessment-plan`, `verify-assessment`, `phase-summary`, `validate-findings`, `final-report`, `coverage` |
-| Application and runtime checks | `route-audit`, `taint-slice`, `authz-replay`, `public-response`, `skill-audit`, `agent-config` |
+| Assessment and reports | `assess` (`--split`, `--path-prefix`, `--host-evidence`), `remediation-plan`, `findings-report`, `fixes-report`, `discover`, `assessment-plan`, `verify-assessment`, `phase-summary`, `validate-findings`, `final-report`, `coverage` |
+| Application and runtime checks | `route-audit`, `taint-slice`, `authz-replay`, `public-response`, `skill-audit`, `agent-config`, `host-evidence` |
 | Cryptography and post-quantum | `crypto-inventory` (with CycloneDX 1.7 CBOM export), `compare-crypto-inventory`, `pqc-plan`, `cbom-triage`, `handshake-evidence`, `x509-evidence` |
 | Kubernetes | `review-manifests`, `review`, `review-cluster`, `retest-manifests`, `retest-cluster`, `compare` |
 | Existing scanner output | `scan` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Trivy), `sarif`, `aws-findings`, `bandit-findings`, `scan-secrets`, `verify`, `compare-findings`, `retest` |
@@ -134,14 +135,17 @@ Try it without installing anything else: `uvx open-security-agent@0.13.0 demo` r
 ## What was measured
 
 - **Static benchmark on five public applications** (OWASP Juice Shop, pygoat, dvpwa, Vulnerable-Flask-App, Google microservices-demo) at pinned commits, every finding classified by hand. `taint-slice` found the one SQL injection in dvpwa through two functions with no false positive, all 7 pygoat lab weaknesses, and Juice Shop's login and search SQL injection; `route-audit` reports 19 of Juice Shop's 560 routes, including its known access-control challenges. Known misses are listed. [Results](docs/case-studies/static-access-control-and-taint.md)
+- **First production pilot** on a private monorepo (5 apps, 3,669 files) and its server: 82% of the first 28 actionable findings were real, 96% in the agent harness and 0 of 4 in application code; the scanner found about 6% of the 50 problems five auditor agents confirmed and none of the 5 on the server. Each problem the pilot exposed is mapped to the change it caused. [Pilot](docs/case-studies/first-production-pilot.md)
 - **Earlier case studies** on Kubernetes Goat, Juice Shop and microservices-demo record each command, the counts, and what changed in later releases. [Case studies](docs/case-studies/README.md)
 - **Kubernetes policy** against the official Pod Security Admission restricted test cases: 100% precision and 100% recall on 98 labeled Pods with the Linux profile. [Method](docs/validation.md#kubernetes-policy-benchmark)
 - **Cryptography** on 482 labeled Java cases from OWASP BenchmarkJava: cipher recall 100% with 27 false positives, hash recall 68.99% with none. [Method](docs/validation.md#independent-java-cryptography-cases)
 - **Sigma**: without PyYAML, the validator's own YAML reader produces the same result as PyYAML on every YAML file of the public SigmaHQ repository (3,802 files). [Changelog](CHANGELOG.md)
 - **Retrieval**: the expected note ranks first for 93 of 93 labeled queries, and all 3 unrelated queries return nothing. `python3 evaluation/benchmark.py` reproduces it. [Cases](evaluation/results.json)
-- **Tests**: 182 unit and integration tests run on Linux (Python 3.11 and 3.12) and Windows on every push, together with CodeQL and `evaluation/vuln_benchmark.py`. [Validation](docs/validation.md)
+- **Tests**: 246 unit and integration tests run on Linux (Python 3.11 and 3.12) and Windows on every push, together with CodeQL and `evaluation/vuln_benchmark.py`. [Validation](docs/validation.md)
 
 ## Limits
+
+**What it does not cover.** Business logic, object-level authorization beyond neighbouring-route differences, and data-protection duties (LGPD, GDPR) need a reviewer; in the first production pilot they held most of the real problems. The running server is outside static analysis: collect `sshd -T`, `ufw status verbose` and `ss -tlnH` output for `host-evidence`. Treat a 100% fix rate as "every finding this scan can see is closed", not as "the software is secure".
 
 The static analyzers read source code; they do not run it. `authz-replay` tests only loopback servers (or an exact `--authorized-host` for local container testing) using benign requests and environment-supplied credentials, and `public-response` sends at most one `HEAD /` request without following redirects. Dynamic dispatch, reflection and Helm templates are not rendered. Confirm each static candidate at its location, cover the fix with a regression test, and test runtime behaviour only within an authorized engagement.
 
