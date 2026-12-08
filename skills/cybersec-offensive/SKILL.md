@@ -11,6 +11,8 @@ description: "Plan and run an authorized penetration test: scope, recon, enumera
 4. **Pair every offensive note with its defensive controls.** Each note carries detection and mitigation; cross-reference the review skills (`cybersec-web-api`, `cybersec-infrastructure`, `cybersec-ai-mcp`) and the detection notes so a finding ships with its fix and its detection.
 5. **Report and retest.** Write each finding as a reproducible claim with remediation, re-run the exact reproduction after the fix, and keep the whole deliverable tied to the authorization record.
 
+**Black-box execution loop.** After scope is set and scanners start returning candidates, switch to [`cybersec-blackbox-pentest`](../cybersec-blackbox-pentest/SKILL.md): it turns each candidate into an oracle-verified verdict, expands confirmed steps into chains, and closes the surface ledger with evidence. A scanner hit is a hypothesis there, never a finding.
+
 ## Reference material
 
 - [Authorized penetration testing: scope, rules of engagement and safety](references/offensive-engagement-authorization-scope.md)
