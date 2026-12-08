@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import (
-    agent_config, assess, assessment, remediation, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
+    agent_config, assess, assessment, blackbox, remediation, authz_replay, catalog, coverage, crypto_evidence, crypto_inventory, discover,
     final_report, finding, findings_ledger, host_evidence, html_reports, installer, manifests, pqc_readiness,
     public_response, route_audit, secret_scan, sigma_check, skill_audit, soc_fusion, taint_slice, telemetry,
 )
@@ -95,6 +95,11 @@ def main():
     scan.add_argument("report")
     scan.add_argument("--scope", type=Path, required=True)
     scan.add_argument("--format", choices=("json", "sarif"), default="json")
+    bb = commands.add_parser("blackbox", help="build a black-box surface ledger from scanner exports (nuclei JSONL, SARIF, ffuf JSON)")
+    bb.add_argument("exports", nargs="+", help="relative paths to the scanner exports")
+    bb.add_argument("--scope", type=Path, required=True)
+    bb.add_argument("--out", type=Path, required=True)
+    bb.add_argument("--md", type=Path, help="also write the Markdown summary")
     secrets = commands.add_parser("scan-secrets", help="run local Gitleaks on a scoped text file")
     secrets.add_argument("source")
     secrets.add_argument("--scope", type=Path, required=True)
@@ -290,6 +295,13 @@ def main():
         data = finding.scan(args.tool, read_scoped(args.scope, args.report))
         if args.format == "sarif":
             data = finding.sarif(data)
+    elif args.command == "blackbox":
+        ledger = blackbox.build(args.scope, args.exports)
+        _write(args.out, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
+        if args.md:
+            _write(args.md, blackbox.markdown(ledger))
+        data = {"ledger": str(args.out), "surfaces": len(ledger["surfaces"]),
+                "sources": len(ledger["sources"])}
     elif args.command == "scan-secrets":
         data = secret_scan.scan(args.gitleaks, args.scope, args.source)
         if args.format == "sarif":
