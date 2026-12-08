@@ -61,7 +61,7 @@ def main():
     context.add_argument("query")
     context.add_argument("--domain")
     context.add_argument("--limit", type=int, choices=range(1, 11), default=3, metavar="1..10")
-    check = commands.add_parser("review", help="review a Kubernetes JSON manifest")
+    check = commands.add_parser("review", help="review a Kubernetes JSON or YAML manifest")
     check.add_argument("manifest", type=Path)
     check.add_argument("--image-digests", action="store_true",
                        help="also flag container images pinned by tag instead of sha256 digest")
@@ -470,8 +470,10 @@ def main():
     elif args.command == "replay-demo":
         data = replay_demo()
     elif args.command == "review":
-        data = audit(read_bounded(args.manifest), args.profile,
-                     image_digests=args.image_digests)
+        raw = read_bounded(args.manifest)
+        manifest, digest = manifests.read_manifest(raw, Path(args.manifest).suffix)
+        data = audit(manifest, args.profile, image_digests=args.image_digests,
+                     source_sha256=digest)
     elif args.command == "review-manifests":
         data = manifests.review_directory(args.scope, profile=args.profile,
                                           image_digests=args.image_digests)
@@ -482,7 +484,12 @@ def main():
     elif args.command == "review-cluster":
         data = audit_cluster(read_bounded(args.manifest))
     elif args.command == "retest-manifests":
-        data = retest_manifests(*(read_scoped(args.scope, name) for name in (args.before, args.after)))
+        before, before_digest = manifests.read_manifest(
+            read_scoped(args.scope, args.before), Path(args.before).suffix)
+        after, after_digest = manifests.read_manifest(
+            read_scoped(args.scope, args.after), Path(args.after).suffix)
+        data = retest_manifests(before, after, before_sha256=before_digest,
+                                after_sha256=after_digest)
     elif args.command == "retest-cluster":
         data = retest_cluster_manifests(*(read_scoped(args.scope, name) for name in (args.before, args.after)))
     elif args.command == "sarif":
