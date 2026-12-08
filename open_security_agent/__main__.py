@@ -65,6 +65,8 @@ def main():
     check.add_argument("manifest", type=Path)
     check.add_argument("--image-digests", action="store_true",
                        help="also flag container images pinned by tag instead of sha256 digest")
+    check.add_argument("--readonly-root", action="store_true",
+                       help="also flag containers whose root filesystem is not declared read-only")
     check.add_argument("--profile", choices=PROFILES, default="legacy")
     policy = commands.add_parser("retest-manifests", help="evaluate two Linux workload declarations")
     policy.add_argument("before")
@@ -73,6 +75,8 @@ def main():
     bulk = commands.add_parser("review-manifests", help="review every Kubernetes JSON or YAML object in a scoped directory")
     bulk.add_argument("--image-digests", action="store_true",
                       help="also flag container images pinned by tag instead of sha256 digest")
+    bulk.add_argument("--readonly-root", action="store_true",
+                      help="also flag containers whose root filesystem is not declared read-only")
     bulk.add_argument("--scope", type=Path, required=True)
     bulk.add_argument("--profile", choices=PROFILES, default="linux-policy")
     cluster = commands.add_parser("review-cluster", help="review Kubernetes RBAC, Service, Secret, NetworkPolicy, or List JSON")
@@ -471,10 +475,11 @@ def main():
         data = replay_demo()
     elif args.command == "review":
         data = audit(read_bounded(args.manifest), args.profile,
-                     image_digests=args.image_digests)
+                     image_digests=args.image_digests, readonly_root=args.readonly_root)
     elif args.command == "review-manifests":
         data = manifests.review_directory(args.scope, profile=args.profile,
-                                          image_digests=args.image_digests)
+                                          image_digests=args.image_digests,
+                                          readonly_root=args.readonly_root)
         if not data["complete"]:
             print("Incomplete review: " + ", ".join(f"{k}={v}" for k, v in data["files_skipped"].items())
                   + ". Install the yaml extra to read YAML: pip install \"open-security-agent[yaml]\".",

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `review` and `review-manifests` accept `--readonly-root`, an opt-in rule `K18` that reviews every container whose `securityContext.readOnlyRootFilesystem` is not `true`, pointing at the field and recording `true`, `false` or `unset`. It stays out of `linux-policy`, so the upstream Pod Security benchmark is unchanged.
+
 ## 0.14.0 (2026-12-08)
 
 Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).
