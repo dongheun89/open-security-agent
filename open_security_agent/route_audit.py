@@ -1,8 +1,8 @@
 """Structural route-table extraction and neighbor-difference access-control auditing.
 
 Builds a route table (framework, method, path, handler, guards) from Python web frameworks
-with the standard-library `ast` module and from Express/NestJS/Next.js with a brace-balanced
-structural reader, then reports the access-control class that a flat regex misses: a mutating
+with the standard-library `ast` module and from Express/NestJS/Next.js and Go routers with a
+brace-balanced structural reader, then reports the access-control class that a flat regex misses: a mutating
 or object-scoped route that carries no authorization guard while a sibling route in the same
 router, blueprint, or controller does. The codebase's own neighbours set the expectation, so
 the signal is precise. Nothing is executed and no source line is echoed; findings carry a
@@ -395,6 +395,170 @@ def _decorator_before(text, pos, pattern):
     return bool(pattern.search(window))
 
 
+# --------------------------------------------------------------------------- Go (structural)
+
+GO_CALL = re.compile(
+    r"\b(?P<obj>[A-Za-z_]\w*)\s*\.\s*(?P<action>HandleFunc|Handle|Route|Group|Use|"
+    r"GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE|Any|"
+    r"Get|Post|Put|Patch|Delete|Head|Options|Connect|Trace)\s*\(")
+GO_BLOCK = re.compile(
+    r"\b(?P<obj>[A-Za-z_]\w*)\s*\.\s*(?P<kind>Route|Group)\s*\(\s*"
+    r"(?:\"(?P<path>[^\"]*)\"\s*,\s*)?func\s*\((?P<param>[A-Za-z_]\w*)?[^)]*\)\s*\{")
+GO_GROUP = re.compile(
+    r"\b(?P<name>[A-Za-z_]\w*)\s*:=\s*(?P<parent>[A-Za-z_]\w*)\s*\.\s*Group\s*\(\s*(?P<args>[^)]*)\)")
+GO_PATTERN = re.compile(r"^(?P<method>GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s+(?P<path>/\S*)$")
+GO_FRAMEWORKS = (
+    (r"github\.com/labstack/echo", "go-echo"),
+    (r"github\.com/gin-gonic/gin", "go-gin"),
+    (r"github\.com/go-chi/chi", "go-chi"),
+)
+GO_CONSTRUCT = re.compile(
+    r"\b(?P<name>[A-Za-z_]\w*)\s*(?::=|=)\s*(?P<pkg>[A-Za-z_]\w*)\s*\.\s*"
+    r"(?:New|Default|NewRouter|NewServeMux|NewRouterGroup|NewGroup)\s*\(")
+GO_PACKAGES = {"gin": "go-gin", "echo": "go-echo", "chi": "go-chi", "http": "go-net-http"}
+GO_HANDLE = frozenset({"HandleFunc", "Handle"})
+# Middleware names in Go code are usually verbs, not the Python/JS guard names in GUARD_TOKEN:
+# `r.Use(authenticate)`, `Group("/admin", authRequired)`, `UseMiddleware(JWTAuth)`.
+GO_GUARD_TOKEN = re.compile(
+    r"(?i)\b(?:auth[a-z_]*|jwt[a-z_]*|token[a-z_]*|permission[a-z_]*|authori[sz][a-z_]*|rbac|acl"
+    r"|guard[a-z_]*|require[a-z_]*|session[a-z_]*|login[a-z_]*|protect[a-z_]*|secure[a-z_]*)\b")
+
+
+def _go_block_end(text, open_pos):
+    """The position of the brace that closes the block opening at open_pos."""
+    depth, i, quote = 0, open_pos, None
+    while i < len(text) and i < open_pos + 20000:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return len(text)
+
+
+def _go_quote_first(arguments):
+    match = re.match(r"""\s*(['"`])(.*?)\1""", arguments, re.S)
+    return match.group(2) if match else None
+
+
+def _go_method(action):
+    """The HTTP method a router call registers, or ANY when the router matches every method."""
+    upper = action.upper()
+    return upper if upper in HTTP_METHODS and upper not in {"ALL"} else "ANY"
+
+
+def _go_framework(text, action):
+    """The framework a router call belongs to when the router variable is not one we saw built."""
+    if action in GO_HANDLE:
+        return "go-net-http"
+    candidates = [name for pattern, name in GO_FRAMEWORKS if re.search(pattern, text)]
+    if action.isupper() and action != "ANY":
+        return next((name for name in candidates if name != "go-chi"), "go-router")
+    return "go-chi" if "go-chi" in candidates else (candidates[0] if len(candidates) == 1 else "go-router")
+
+
+def _go_routes(text, rel):
+    """Extract routes from net/http, chi, gin and echo without running the service.
+
+    Group middleware is read as a guard: `r.Use(auth)` inside a chi `Route`/`Group` block, and the
+    handler list of a gin or echo `Group("/admin", auth)`, cover the routes registered through that
+    router. Brace scopes keep a nested group's prefix and guards from leaking to its neighbours.
+    """
+    blocks = []
+    for match in GO_BLOCK.finditer(text):
+        open_brace = text.find("{", match.end() - 1)
+        blocks.append({
+            "start": match.start(),
+            "end": _go_block_end(text, open_brace) if open_brace >= 0 else match.end(),
+            "var": match.group("param") or match.group("obj"),
+            "path": match.group("path") or "",
+        })
+    uses = []
+    for match in GO_CALL.finditer(text):
+        if match.group("action") != "Use":
+            continue
+        guards = _go_guard_labels(_balanced(text, match.end() - 1) or "")
+        if not guards:
+            continue
+        end = len(text)
+        for block in blocks:
+            if block["start"] <= match.start() <= block["end"] and block["var"] == match.group("obj"):
+                end = min(end, block["end"])
+        uses.append({"start": match.start(), "end": end, "obj": match.group("obj"), "guards": guards})
+
+    variables = {}
+    routers = {}
+    for match in GO_CONSTRUCT.finditer(text):
+        framework = GO_PACKAGES.get(match.group("pkg"))
+        if framework:
+            routers[match.group("name")] = framework
+
+    def base_at(obj, position):
+        prefix, guards, framework = variables.get(obj, ("", [], routers.get(obj)))
+        scopes = [block for block in blocks if block["start"] <= position <= block["end"] and block["var"] == obj]
+        for block in sorted(scopes, key=lambda item: item["start"]):
+            prefix += block["path"]
+        for use in uses:
+            if use["obj"] == obj and use["start"] <= position <= use["end"]:
+                guards = guards + use["guards"]
+        return prefix, guards, framework
+
+    events = [(match.start(), "group", match) for match in GO_GROUP.finditer(text)]
+    events += [(match.start(), "call", match) for match in GO_CALL.finditer(text)
+               if match.group("action") not in {"Route", "Group", "Use"}]
+    routes = []
+    for position, kind, match in sorted(events, key=lambda item: item[0]):
+        if kind == "group":
+            args = _split_top_level(match.group("args"))
+            path = _go_quote_first(args[0]) if args else None
+            if path is None:
+                continue
+            prefix, guards, framework = base_at(match.group("parent"), position)
+            own = _go_guard_labels(",".join(args[1:]))
+            variables[match.group("name")] = (_join_prefix(prefix, path), sorted(set(guards + own)), framework)
+            continue
+        action, obj = match.group("action"), match.group("obj")
+        inner = _balanced(text, match.end() - 1)
+        args = _split_top_level(inner) if inner is not None else []
+        path = _go_quote_first(args[0]) if args else None
+        if path is None:
+            continue
+        method = _go_method(action)
+        if action in GO_HANDLE:
+            pattern = GO_PATTERN.match(path)
+            if pattern:
+                method, path = pattern.group("method"), pattern.group("path")
+        prefix, guards, framework = base_at(obj, position)
+        framework = framework or _go_framework(text, action)
+        full_path = _join_prefix(prefix, path)
+        own = _go_guard_labels(",".join(args[1:-1])) if len(args) > 2 else []
+        public = any(PUBLIC_TOKEN.search(item) for item in args)
+        handler = (args[1] if len(args) > 1 else "handler").split("(")[0].strip()[:80] or "handler"
+        routes.append(_route(framework, method, full_path, handler, rel, _line_of(text, position),
+                             sorted(set(guards + own)), _resource_key(framework, full_path, obj, rel), public))
+    return routes
+
+
+def _go_guard_labels(arguments):
+    """Middleware names that look like an authorization guard, as label text for the route row."""
+    labels = []
+    for part in _split_top_level(arguments):
+        if GO_GUARD_TOKEN.search(part):
+            labels.append(part.split("(")[0].strip()[:40] or "auth-middleware")
+    return sorted(set(labels))
+
+
 # --------------------------------------------------------------------------- shared
 
 def _route(framework, method, path, handler, rel, line, guards, neighbourhood, public, app_obj=None):
@@ -435,7 +599,7 @@ def audit_routes(scope, *, max_files=MAX_FILES):
         for filename in sorted(filenames):
             file_path = current_path / filename
             suffix = file_path.suffix.lower()
-            if suffix not in (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
+            if suffix not in (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go"):
                 continue
             if is_link(file_path):
                 skipped["symlink"] += 1
@@ -470,6 +634,8 @@ def audit_routes(scope, *, max_files=MAX_FILES):
             try:
                 if suffix == ".py":
                     routes.extend(_python_routes(ast.parse(text), rel))
+                elif suffix == ".go":
+                    routes.extend(_go_routes(text, rel))
                 else:
                     routes.extend(_js_routes(text, rel))
             except SyntaxError:
@@ -537,7 +703,7 @@ def audit_routes(scope, *, max_files=MAX_FILES):
         "public_by_convention_skipped": public_by_convention,
         "routes": [{k: v for k, v in r.items() if not k.startswith("_")} for r in routes[:MAX_ROUTES]],
         "findings": findings,
-        "basis": "Deterministic route-table extraction (Python via ast; Express/NestJS/Next.js structurally) and "
+        "basis": "Deterministic route-table extraction (Python via ast; Express/NestJS/Next.js and Go structurally) and "
                  "neighbour-difference auth-gap detection. A finding names a route whose same-router siblings are "
                  "guarded; it is a review candidate, not confirmed exploitability. Cross-file router prefixes and "
                  "global middleware ordering are not resolved, so pair with call-chain or authorized replay testing.",

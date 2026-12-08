@@ -4,6 +4,7 @@
 
 ### Added
 
+- `route-audit` extracts Go routes: `http.HandleFunc`/`Handle` including the Go 1.22 `"GET /items/{id}"` pattern, chi `Get`/`Route`/`Group`, and gin and echo `GET`/`Group`, with the group's middleware recorded as the route's guard (`r.Use(auth)`, `Group("/admin", auth)`) so the neighbour-difference check also covers Go services.
 - `taint-slice` reports cross-site scripting (`CWE-79`) in JavaScript and TypeScript: `.innerHTML`/`.outerHTML` assignments, `insertAdjacentHTML`, `document.write`, `dangerouslySetInnerHTML` in JSX, and `res.send`/`res.write` of an HTML template literal or concatenation. `DOMPurify.sanitize`, `escape` and `encodeURIComponent` mark the flow sanitized, and `res.send(JSON.stringify(...))` is not reported.
 
 ## 0.14.0 (2026-12-08)

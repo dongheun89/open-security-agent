@@ -1,8 +1,11 @@
 """Signals a name inventory cannot see, data-surface filtering, and directory manifest review."""
 import base64
+import hashlib
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -212,6 +215,91 @@ class ImageDigestRuleTest(unittest.TestCase):
         self.assertNotIn(review.IMAGE_DIGEST_RULE, plain["by_rule"])
         self.assertEqual(opted["by_rule"][review.IMAGE_DIGEST_RULE], {"pass": 0, "review": 1})
         self.assertTrue(opted["image_digests"])
+
+
+class SingleManifestTest(unittest.TestCase):
+    """The single-file commands read one named manifest, not a directory tree."""
+
+    def test_json_bytes_and_hash_pass_through_untouched(self):
+        raw = json.dumps(POD, indent=2).encode("utf-8")
+        manifest, digest = manifests.read_manifest(raw, ".json")
+        self.assertEqual(manifest, raw)
+        self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+        report = review.audit(manifest, source_sha256=digest)
+        self.assertEqual(report["input_sha256"], hashlib.sha256(raw).hexdigest())
+
+    def test_any_other_suffix_keeps_the_json_default(self):
+        raw = json.dumps(POD).encode("utf-8")
+        for suffix in (".manifest", "", ".txt"):
+            with self.subTest(suffix=suffix):
+                manifest, digest = manifests.read_manifest(raw, suffix)
+                self.assertEqual(manifest, raw)
+                self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+                self.assertEqual(review.audit(manifest)["resource"], "default/Pod/web")
+
+    def test_yaml_manifest_is_reviewed_like_json(self):
+        if importlib.util.find_spec("yaml") is None:
+            self.skipTest("install the yaml extra")
+        import yaml
+        raw = yaml.safe_dump(POD).encode("utf-8")
+        manifest, digest = manifests.read_manifest(raw, ".yaml")
+        report = review.audit(manifest, source_sha256=digest)
+        from_json = review.audit(json.dumps(POD).encode("utf-8"))
+        self.assertEqual(report["resource"], "default/Pod/web")
+        self.assertEqual(report["observations"], from_json["observations"])
+        self.assertEqual(report["input_sha256"], hashlib.sha256(raw).hexdigest())
+
+    def test_yaml_without_the_extra_names_what_to_install(self):
+        with mock.patch.object(manifests, "_yaml", return_value=None):
+            with self.assertRaises(ValueError) as raised:
+                manifests.read_manifest(b"kind: Pod\n", ".yaml")
+        self.assertIn("open-security-agent[yaml]", str(raised.exception))
+
+    def test_multi_document_yaml_is_refused_whole(self):
+        if importlib.util.find_spec("yaml") is None:
+            self.skipTest("install the yaml extra")
+        import yaml
+        raw = yaml.safe_dump_all([POD, POD]).encode("utf-8")
+        with self.assertRaises(ValueError) as raised:
+            manifests.read_manifest(raw, ".yml")
+        self.assertIn("exactly one document", str(raised.exception))
+
+    def test_template_yaml_is_refused_without_partial_result(self):
+        if importlib.util.find_spec("yaml") is None:
+            self.skipTest("install the yaml extra")
+        with self.assertRaises(ValueError) as raised:
+            manifests.read_manifest(b'kind: Pod\nmetadata:\n  name: {{ .Release.Name }}\n', ".yaml")
+        self.assertIn("template", str(raised.exception))
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-m", "open_security_agent", *args], cwd=ROOT,
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_review_hashes_the_named_extensionless_manifest(self):
+        raw = json.dumps(POD, indent=2).encode("utf-8")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "pod.manifest"
+            path.write_bytes(raw)
+            result = self.run_cli("review", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["resource"], "default/Pod/web")
+        self.assertEqual(data["input_sha256"], hashlib.sha256(raw).hexdigest())
+
+    def test_retest_hashes_the_named_files(self):
+        before = json.dumps(POD).encode("utf-8")
+        after = json.dumps({**POD, "spec": {"containers": [
+            {"name": "app", "image": "example.invalid/app:1",
+             "securityContext": {"privileged": False}}]}}).encode("utf-8")
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "before.manifest").write_bytes(before)
+            (Path(temp) / "after.manifest").write_bytes(after)
+            result = self.run_cli("retest-manifests", "before.manifest", "after.manifest",
+                                  "--scope", temp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["before_sha256"], hashlib.sha256(before).hexdigest())
+        self.assertEqual(data["after_sha256"], hashlib.sha256(after).hexdigest())
 
 
 class WindowsHandleTest(unittest.TestCase):

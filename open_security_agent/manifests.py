@@ -24,6 +24,11 @@ WORKLOADS = review.TEMPLATES | {"Pod", "CronJob"}
 CLUSTER = frozenset(review.CLUSTER_VERSIONS) | {"List"}
 
 
+YAML_EXTRA_HINT = (
+    'Install the yaml extra to read YAML: pip install "open-security-agent[yaml]".'
+)
+
+
 def _yaml():
     try:
         import yaml
@@ -59,6 +64,36 @@ MAX_CANDIDATES = 50000
 # A `kind` or `apiVersion` key, in JSON or YAML: Helm templates may lack apiVersion but still declare kind.
 KIND_KEY = re.compile(rb'(?m)(?:"(?:kind|apiVersion)"\s*:|^[ \t-]*(?:kind|apiVersion)\s*:)')
 LIMIT_CEILING = 10
+
+
+def read_manifest(raw, suffix):
+    """One operator-named manifest as JSON bytes, with the hash of its source bytes.
+
+    Only ``.yaml`` and ``.yml`` are converted. Every other suffix, including none
+    (``pod.manifest``), keeps the JSON default it has always had, and its bytes are
+    passed through untouched so ``input_sha256`` stays the hash of the file the
+    operator named. A YAML file must hold exactly one document, because a partial
+    result from a multi-document file would hide the objects it does not review;
+    its digest likewise covers the original file bytes.
+    """
+    suffix = (suffix or "").lower()
+    digest = hashlib.sha256(raw).hexdigest()
+    if suffix not in (".yaml", ".yml"):
+        return raw, digest
+    yaml = _yaml()
+    if yaml is None:
+        raise ValueError(YAML_EXTRA_HINT)
+    try:
+        documents = _documents(raw, suffix, yaml)
+    except LookupError:
+        raise ValueError(
+            "The manifest contains a template expression ({{ ... }}); render it first"
+        ) from None
+    if len(documents) != 1:
+        raise ValueError(
+            f"Expected exactly one document in the manifest, found {len(documents)}"
+        )
+    return json.dumps(documents[0], default=str).encode("utf-8"), digest
 
 
 def review_directory(scope, *, profile="linux-policy", image_digests=False, max_files=MAX_FILES):

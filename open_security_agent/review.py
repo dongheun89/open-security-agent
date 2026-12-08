@@ -282,7 +282,13 @@ def _volume_keys(volume):
     return sorted(k if SAFE_KEY.fullmatch(k) else "custom" for k in (set(mapping(volume)) - {"name"}))
 
 
-def audit(raw, profile="legacy", *, image_digests=False):
+def audit(raw, profile="legacy", *, image_digests=False, source_sha256=None):
+    """Review one Kubernetes JSON declaration.
+
+    ``source_sha256`` names the digest of the file the operator pointed at when
+    ``raw`` is a normalized form of it (a YAML manifest converted to JSON), so the
+    report still ties to that file. Without it the digest covers ``raw``.
+    """
     if profile not in PROFILES:
         raise ValueError("Unsupported Kubernetes review profile")
     try:
@@ -364,7 +370,8 @@ def audit(raw, profile="legacy", *, image_digests=False):
             if image_digests:
                 image_digest_result(rows, prefix, container_path, container)
     report = {"format": "open_security_agent.review/1", "resource": resource,
-              "input_sha256": hashlib.sha256(raw).hexdigest(), "source": SOURCE, "observations": rows}
+              "input_sha256": source_sha256 or hashlib.sha256(raw).hexdigest(),
+              "source": SOURCE, "observations": rows}
     if profile != "legacy":
         report["profile"] = profile
     if image_digests:
@@ -609,11 +616,16 @@ def compare(before, after):
             for k in sorted(old.keys() | new.keys())]
 
 
-def retest_manifests(before, after):
-    """Evaluate both manifests with built-in policy checks and compare matching observations."""
+def retest_manifests(before, after, *, before_sha256=None, after_sha256=None):
+    """Evaluate both manifests with built-in policy checks and compare matching observations.
+
+    The ``*_sha256`` arguments name the digests of the files the operator pointed at,
+    for inputs that reached the policy checks as normalized JSON.
+    """
     if max(len(before), len(after)) > 8 * 1024 * 1024:
         raise ValueError("Manifest exceeds 8 MiB")
-    old, new = (audit(raw, "linux-policy") for raw in (before, after))
+    old, new = (audit(raw, "linux-policy", source_sha256=digest)
+                for raw, digest in ((before, before_sha256), (after, after_sha256)))
     return {"format": "open_security_agent.policy_retest/1", "method": "static-manifest",
             "profile": "linux-policy", "source": SOURCE, "resource": old["resource"],
             "before_sha256": old["input_sha256"], "after_sha256": new["input_sha256"],
