@@ -236,6 +236,7 @@ def _send_pinned(scheme, host, port, pinned_ip, method, path, extra_headers, bod
     connect_host = pinned_ip
     if scheme == "https":
         ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         conn = http.client.HTTPSConnection(connect_host, port, timeout=TIMEOUT, context=ctx)
         # Validate TLS SNI against the logical hostname when connecting by resolved IP.
         raw_sock = socket.create_connection((connect_host, port), timeout=TIMEOUT)

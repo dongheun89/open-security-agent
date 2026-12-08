@@ -66,6 +66,7 @@ def observe(host):
             raise ValueError("Only publicly routed destinations are supported")
     family, kind, proto, _, address = addresses[0]
     context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     with socket.socket(family, kind, proto) as sock:
         sock.settimeout(5)
         sock.connect(address)
