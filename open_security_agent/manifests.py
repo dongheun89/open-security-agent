@@ -50,11 +50,11 @@ def _documents(raw, suffix, yaml):
     return [doc for doc in yaml.safe_load_all(text) if doc is not None]
 
 
-def _review(doc, profile, image_digests=False):
+def _review(doc, profile, image_digests=False, readonly_root=False):
     raw = json.dumps(doc, default=str).encode("utf-8")
     kind = doc.get("kind")
     if kind in WORKLOADS:
-        return review.audit(raw, profile, image_digests=image_digests)
+        return review.audit(raw, profile, image_digests=image_digests, readonly_root=readonly_root)
     if kind in CLUSTER:
         return review.audit_cluster(raw)
     return None
@@ -96,7 +96,7 @@ def read_manifest(raw, suffix):
     return json.dumps(documents[0], default=str).encode("utf-8"), digest
 
 
-def review_directory(scope, *, profile="linux-policy", image_digests=False, max_files=MAX_FILES):
+def review_directory(scope, *, profile="linux-policy", image_digests=False, readonly_root=False, max_files=MAX_FILES):
     """Review every Kubernetes object under `scope`.
 
     `max_files` caps the Kubernetes files read, not every JSON or YAML file: a file with no
@@ -172,7 +172,7 @@ def review_directory(scope, *, profile="linux-policy", image_digests=False, max_
                 kubernetes = True
                 kind = doc["kind"]
                 try:
-                    report = _review(doc, profile, image_digests)
+                    report = _review(doc, profile, image_digests, readonly_root)
                 except (ValueError, RecursionError):
                     rejected.append({"path": rel, "document": index})
                     continue
@@ -194,7 +194,7 @@ def review_directory(scope, *, profile="linux-policy", image_digests=False, max_
     total_review = sum(c["review"] for c in by_rule.values())
     return {
         "schema": SCHEMA, "profile": profile,
-        "state": "needs-review", "image_digests": image_digests,
+        "state": "needs-review", "image_digests": image_digests, "readonly_root": readonly_root,
         "manifest_sha256": hashlib.sha256("\n".join(entries).encode()).hexdigest(),
         "complete": not skipped["limit-reached"] and not skipped["yaml-needs-pyyaml"],
         "limits_reached": sorted(limits) + (["yaml-needs-pyyaml"] if skipped["yaml-needs-pyyaml"] else []),

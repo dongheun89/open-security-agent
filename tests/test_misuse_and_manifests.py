@@ -300,6 +300,59 @@ class SingleManifestTest(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertEqual(data["before_sha256"], hashlib.sha256(before).hexdigest())
         self.assertEqual(data["after_sha256"], hashlib.sha256(after).hexdigest())
+class ReadOnlyRootRuleTest(unittest.TestCase):
+    def pod(self, *contexts):
+        return {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web"},
+                "spec": {"containers": [{"name": f"c{index}", "image": "app@sha256:" + "a" * 64,
+                                         **({"securityContext": context} if context is not None else {})}
+                                        for index, context in enumerate(contexts)]}}
+
+    def rule_rows(self, pod, **kwargs):
+        report = review.audit(json.dumps(pod).encode(), **kwargs)
+        return [row for row in report["observations"] if row["rule"] == review.READONLY_ROOT_RULE]
+
+    def test_rule_is_opt_in_for_every_profile(self):
+        for profile in review.PROFILES:
+            with self.subTest(profile=profile):
+                self.assertEqual(self.rule_rows(self.pod({}), profile=profile), [])
+                self.assertEqual(len(self.rule_rows(self.pod({}), profile=profile, readonly_root=True)), 1)
+
+    def test_declared_true_passes_and_points_at_the_container_context(self):
+        rows = self.rule_rows(self.pod({"readOnlyRootFilesystem": True}), readonly_root=True)
+        self.assertEqual([row["state"] for row in rows], ["pass"])
+        self.assertEqual(rows[0]["at"], "/spec/containers/0/securityContext/readOnlyRootFilesystem")
+        self.assertEqual(rows[0]["observed"], "true")
+
+    def test_false_and_missing_are_reviewed(self):
+        rows = self.rule_rows(self.pod({"readOnlyRootFilesystem": False}, {}), readonly_root=True)
+        self.assertEqual([row["state"] for row in rows], ["review", "review"])
+        self.assertEqual([row["observed"] for row in rows], ["false", "unset"])
+        self.assertEqual(rows[1]["at"], "/spec/containers/1/securityContext/readOnlyRootFilesystem")
+
+    def test_init_and_ephemeral_containers_are_checked(self):
+        pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web"}, "spec": {
+            "containers": [{"name": "app", "image": "app:1", "securityContext": {"readOnlyRootFilesystem": True}}],
+            "initContainers": [{"name": "init", "image": "init:1"}],
+            "ephemeralContainers": [{"name": "debug", "image": "debug"}],
+        }}
+        rows = self.rule_rows(pod, readonly_root=True)
+        self.assertEqual([row["state"] for row in rows], ["pass", "review", "review"])
+        self.assertTrue(rows[2]["at"].startswith("/spec/ephemeralContainers/0/securityContext/"))
+
+    def test_a_non_boolean_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.rule_rows(self.pod({"readOnlyRootFilesystem": "true"}), readonly_root=True)
+
+    def test_directory_review_reports_the_rule_when_asked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pod.json").write_text(json.dumps(self.pod({})))
+            plain = manifests.review_directory(root)
+            opted = manifests.review_directory(root, readonly_root=True)
+        self.assertNotIn(review.READONLY_ROOT_RULE, plain["by_rule"])
+        self.assertEqual(opted["by_rule"][review.READONLY_ROOT_RULE], {"pass": 0, "review": 1})
+        self.assertTrue(opted["readonly_root"])
+        self.assertFalse(opted["image_digests"])
 
 
 class WindowsHandleTest(unittest.TestCase):

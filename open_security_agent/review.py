@@ -18,9 +18,13 @@ VOLUME_TYPES = frozenset(
 )
 PROFILES = ("legacy", "linux-policy")
 IMAGE_DIGEST_RULE = "K17"
+READONLY_ROOT_RULE = "K18"
 DIGEST_PIN = re.compile(r"@sha256:[0-9a-fA-F]{64}\Z")
 IMAGE_DIGEST_GUIDANCE = (
     "Pin the image by digest (image@sha256:<64 hex>) so a retest compares the same artifact."
+)
+READONLY_ROOT_GUIDANCE = (
+    "Set securityContext.readOnlyRootFilesystem to true and mount the writable paths explicitly."
 )
 TEMPLATES = {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job"}
 META_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}\Z")
@@ -96,6 +100,16 @@ def image_digest_result(rows, resource, container_path, container):
         return
     policy_result(rows, resource, IMAGE_DIGEST_RULE, container_path + "/image",
                   bool(DIGEST_PIN.search(image)), IMAGE_DIGEST_GUIDANCE, sanitized_image(image))
+
+
+def readonly_root_result(rows, resource, container_path, security):
+    """Opt-in K18: a container whose root filesystem is not declared read-only."""
+    value = security.get("readOnlyRootFilesystem")
+    if value is not None and type(value) is not bool:
+        raise ValueError(f"Expected boolean at {container_path}/securityContext/readOnlyRootFilesystem")
+    policy_result(rows, resource, READONLY_ROOT_RULE, container_path + "/securityContext/readOnlyRootFilesystem",
+                  value is True, READONLY_ROOT_GUIDANCE,
+                  "true" if value is True else "false" if value is False else "unset")
 
 
 def _seccomp_observed(value):
@@ -282,7 +296,7 @@ def _volume_keys(volume):
     return sorted(k if SAFE_KEY.fullmatch(k) else "custom" for k in (set(mapping(volume)) - {"name"}))
 
 
-def audit(raw, profile="legacy", *, image_digests=False, source_sha256=None):
+def audit(raw, profile="legacy", *, image_digests=False, source_sha256=None, readonly_root=False):
     """Review one Kubernetes JSON declaration.
 
     ``source_sha256`` names the digest of the file the operator pointed at when
@@ -369,6 +383,8 @@ def audit(raw, profile="legacy", *, image_digests=False, source_sha256=None):
                                             pod_security, container, container_path)
             if image_digests:
                 image_digest_result(rows, prefix, container_path, container)
+            if readonly_root:
+                readonly_root_result(rows, prefix, container_path, security)
     report = {"format": "open_security_agent.review/1", "resource": resource,
               "input_sha256": source_sha256 or hashlib.sha256(raw).hexdigest(),
               "source": SOURCE, "observations": rows}
@@ -376,6 +392,8 @@ def audit(raw, profile="legacy", *, image_digests=False, source_sha256=None):
         report["profile"] = profile
     if image_digests:
         report["image_digests"] = True
+    if readonly_root:
+        report["readonly_root"] = True
     return report
 
 

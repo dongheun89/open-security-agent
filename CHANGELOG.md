@@ -8,6 +8,7 @@
 - `taint-slice` reports cross-site scripting (`CWE-79`) in JavaScript and TypeScript: `.innerHTML`/`.outerHTML` assignments, `insertAdjacentHTML`, `document.write`, `dangerouslySetInnerHTML` in JSX, and `res.send`/`res.write` of an HTML template literal or concatenation. `DOMPurify.sanitize`, `escape` and `encodeURIComponent` mark the flow sanitized, and `res.send(JSON.stringify(...))` is not reported.
 - `scan` and `assess --scanner` import a `semgrep --json` export: rule id, path and start line become finding candidates with stable IDs and JSON pointers back to each result, and the matched source (`extra.lines`) is never copied into the report.
 - `dockerfile` reviews the final stage of a Dockerfile, or of every Dockerfile under `--scope`, and `assess` runs it with the other analyzers: no `USER` instruction or `USER root`/`0`, `ADD` from a remote URL, a base image with no tag or `:latest` (`--image-digests` adds a tag without a digest), and `curl`/`wget` piped into a shell. Line continuations, comments, JSON-form `ADD`, multi-stage builds and stage references are handled; only the final stage is checked, and quoted text is not followed.
+- `review` and `review-manifests` accept `--readonly-root`, an opt-in rule `K18` that reviews every container whose `securityContext.readOnlyRootFilesystem` is not `true`, pointing at the field and recording `true`, `false` or `unset`. It stays out of `linux-policy`, so the upstream Pod Security benchmark is unchanged.
 
 ## 0.14.0 (2026-12-08)
 

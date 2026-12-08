@@ -45,8 +45,12 @@ Each report is one self-contained HTML file in the project's design: it opens of
 | `route-audit` | Routes that change data or reach a record by ID with no authorization check while their neighbours have one — the broken-access-control class (IDOR, BOLA) a flat scan misses. Python via `ast`; Express, NestJS, Next.js and Go (net/http, chi, gin, echo) structurally. |
 | `taint-slice` | Request data, route parameters and AI-tool arguments that reach SQL, NoSQL (`$where` and raw request filters), shell commands, `eval`/`vm`, unsafe deserialization, outbound HTTP, file paths or templates — across functions in Python and JavaScript/TypeScript. A sanitizer only counts for the category it neutralises. |
 | `crypto-inventory` | Private keys in the repository, disabled TLS verification, unsafe JWT settings, weak keys and algorithms, and RSA/ECC/DH that needs a post-quantum migration (NIST IR 8547). |
+<<<<<<< HEAD
 | `review-manifests` | Kubernetes workloads and cluster objects in JSON or YAML: privileged containers, privilege escalation, root users, host mounts and ports, wildcard RBAC, Secrets and Service exposure. `--image-digests` also flags images pinned by tag instead of digest. |
 | `dockerfile` | The final stage of every Dockerfile: a build with no `USER`, `USER root`, `ADD` from a remote URL, a base image with no tag or `:latest`, and `curl`/`wget` piped into a shell. `--image-digests` also flags a tag without a digest. |
+=======
+| `review-manifests` | Kubernetes workloads and cluster objects in JSON or YAML: privileged containers, privilege escalation, root users, host mounts and ports, wildcard RBAC, Secrets and Service exposure. `--image-digests` also flags images pinned by tag instead of digest, and `--readonly-root` containers without `readOnlyRootFilesystem: true`. |
+>>>>>>> 38b6a0b06e
 | `skill-audit` | AI-agent skills, rules and MCP configuration: download-and-run steps, hidden instructions and Unicode, unpinned launchers, credential harvesting. |
 | `agent-config` | Agent harness configuration parsed as data — Claude, Cursor, VS Code, Gemini, OpenCode and Codex: hooks that download, decode or inline code; permission bypass and unscoped allow rules; model API redirection; MCP servers from unpinned packages or over plain HTTP; credentials in configuration, named by key only. `--baseline` lists hooks and servers changed since review. |
 | `sigma-check` | Sigma detection rules: metadata, log source, condition integrity, ATT&CK tags. |
