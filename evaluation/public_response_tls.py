@@ -34,6 +34,7 @@ def main():
                         "-keyout", key, "-out", cert], check=True, capture_output=True)
         trusted = ssl.create_default_context(cafile=cert)
         server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_tls.minimum_version = ssl.TLSVersion.TLSv1_2
         server_tls.load_cert_chain(cert, key)
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
             server.requests = []
