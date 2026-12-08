@@ -14,6 +14,11 @@ def evaluate():
         "checkov": (3, 2, {"CKV_AWS_18", "CKV_AWS_19"}),
         "gitleaks": (1, 1, {"generic-api-key"}),
         "osv": (1, 1, {"OSV-EXAMPLE-001"}),
+        "semgrep": (4, 3, {
+            "javascript.express.security.injection.raw-html-escape.raw-html-escape",
+            "python.lang.security.audit.eval-detected.eval-detected",
+            "python.lang.security.audit.formatted-sql-query.formatted-sql-query",
+        }),
     }
     totals = {"raw_rows": 0, "unique_candidates": 0, "expected_rules": 0, "matched_rules": 0}
     for tool, (raw_count, unique_count, expected_rules) in expected.items():
