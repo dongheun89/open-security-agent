@@ -50,7 +50,7 @@ Each report is one self-contained HTML file in the project's design: it opens of
 | `agent-config` | Agent harness configuration parsed as data — Claude, Cursor, VS Code, Gemini, OpenCode and Codex: hooks that download, decode or inline code; permission bypass and unscoped allow rules; model API redirection; MCP servers from unpinned packages or over plain HTTP; credentials in configuration, named by key only. `--baseline` lists hooks and servers changed since review. |
 | `sigma-check` | Sigma detection rules: metadata, log source, condition integrity, ATT&CK tags. |
 
-Bring results from scanners you already use with `--scanner trivy=trivy.json` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Trivy).
+Bring results from scanners you already use with `--scanner trivy=trivy.json` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Semgrep, Trivy).
 
 ## Use it inside your coding agent
 
@@ -123,7 +123,7 @@ The analysis commands read local files inside a declared `--scope`, never run th
 | Application and runtime checks | `route-audit`, `taint-slice`, `authz-replay`, `public-response`, `skill-audit`, `agent-config`, `host-evidence` |
 | Cryptography and post-quantum | `crypto-inventory` (with CycloneDX 1.7 CBOM export), `compare-crypto-inventory`, `pqc-plan`, `cbom-triage`, `handshake-evidence`, `x509-evidence` |
 | Kubernetes | `review-manifests`, `review`, `review-cluster`, `retest-manifests`, `retest-cluster`, `compare` |
-| Existing scanner output | `scan` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Trivy), `sarif`, `aws-findings`, `bandit-findings`, `scan-secrets`, `verify`, `compare-findings`, `retest` |
+| Existing scanner output | `scan` (Checkov, Gitleaks, Kubescape, Nuclei, OSV-Scanner, Semgrep, Trivy), `sarif`, `aws-findings`, `bandit-findings`, `scan-secrets`, `verify`, `compare-findings`, `retest` |
 | Detection and SOC | `sigma-check`, `soc-correlate`, `telemetry-summary`, `verify-workflow` |
 | Knowledge base | `search`, `retrieve`, `list`, `index` |
 | Setup and demos | `install`, `demo`, `replay-demo` |

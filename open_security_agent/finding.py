@@ -8,7 +8,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_FINDINGS = 20_000
 TOKEN = re.compile(r"[A-Za-z0-9_.:@/+~-]{1,200}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-TOOLS = {"checkov", "gitleaks", "kubescape", "nuclei", "osv", "trivy"}
+TOOLS = {"checkov", "gitleaks", "kubescape", "nuclei", "osv", "semgrep", "trivy"}
 # Route groups, scoped packages and generated names are common in real repositories.
 PATH_PART = re.compile(r"[A-Za-z0-9_. ()\[\]@+,=~-]+")
 CHECKOV_SUMMARY = {"passed", "failed", "skipped", "parsing_errors", "resource_count", "checkov_version"}
@@ -126,6 +126,12 @@ def observations(tool, data):
             kind = item.get("type")
             comp = kind if isinstance(kind, str) and TOKEN.fullmatch(kind) else ""
             yield token(tid), *located(loc), None, comp, f"/{i}"
+    elif tool == "semgrep":
+        # `semgrep --json`: `extra.lines` holds the matched source and is never read.
+        for i, raw in enumerate(array_at(object_at(data).get("results"))):
+            item = object_at(raw)
+            start = object_at(item.get("start"))
+            yield token(item.get("check_id")), *located(item.get("path")), line_number(start.get("line")), "", f"/results/{i}"
     elif tool == "kubescape":
         for i, raw_res in enumerate(array_at(object_at(data).get("results") or [])):
             res = object_at(raw_res)

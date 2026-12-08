@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `scan` and `assess --scanner` import a `semgrep --json` export: rule id, path and start line become finding candidates with stable IDs and JSON pointers back to each result, and the matched source (`extra.lines`) is never copied into the report.
+
 ## 0.14.0 (2026-12-08)
 
 Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).
