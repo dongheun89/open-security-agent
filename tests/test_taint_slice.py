@@ -143,6 +143,44 @@ class JavaScriptSliceTest(unittest.TestCase):
         self.assertNotIn(("command-injection", 8, False), found)
 
 
+    def test_js_xss_sinks(self):
+        report = run({"views.js": (
+            "router.get('/p', (req, res) => {\n"
+            "  const name = req.query.name\n"
+            "  el.innerHTML = name\n"
+            "  el.outerHTML = `<b>${req.query.name}</b>`\n"
+            "  el.insertAdjacentHTML('beforeend', req.query.html)\n"
+            "  document.write(req.query.body)\n"
+            "  res.send(`<h1>${req.query.title}</h1>`)\n"
+            "  res.send(JSON.stringify(req.query.data))\n"
+            "  el.textContent = 'static'\n"
+            "})\n"
+        )})
+        found = {(f["category"], f["sink"]["line"], f["sanitized"]) for f in report["findings"]}
+        self.assertIn(("xss", 3, False), found)
+        self.assertIn(("xss", 4, False), found)
+        self.assertIn(("xss", 5, False), found)
+        self.assertIn(("xss", 6, False), found)
+        self.assertIn(("xss", 7, False), found)
+        self.assertNotIn(("xss", 8, False), found)
+        self.assertNotIn(("xss", 9, False), found)
+        self.assertEqual({f["cwe"] for f in report["findings"] if f["category"] == "xss"}, {"CWE-79"})
+
+    def test_jsx_prop_and_sanitizer(self):
+        report = run({"page.jsx": (
+            "export function Page({ req }) {\n"
+            "  const body = req.query.body\n"
+            "  return <div dangerouslySetInnerHTML={{ __html: body }} />\n"
+            "}\n"
+            "function safe(req, el) {\n"
+            "  el.innerHTML = DOMPurify.sanitize(req.query.html)\n"
+            "}\n"
+        )})
+        found = {(f["category"], f["sink"]["line"], f["sanitized"], f["severity"]) for f in report["findings"]}
+        self.assertIn(("xss", 3, False, "high"), found)
+        self.assertIn(("xss", 6, True, "review"), found)
+
+
 class EntityPseudonymTest(unittest.TestCase):
     def test_entity_pseudonym_is_keyed_per_run(self):
         alert = json.dumps({"timestamp": "2026-12-07T10:01:00Z", "rule": {"id": "5710", "level": 5},

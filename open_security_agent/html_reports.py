@@ -141,6 +141,11 @@ CATALOG = {
          "Pass user data as template variables with escaping on; never as the template itself."),
         ("Injeção de template", "Dados do usuário são renderizados como template ou HTML cru, o que pode executar código ou scripts.",
          "Passe dados do usuário como variáveis com escape ativo; nunca como o template em si.")),
+    "xss": (
+        ("Cross-site scripting", "User data is written into an HTML page without escaping (innerHTML, document.write, res.send of HTML), so a script carried in the data runs in a visitor's browser.",
+         "Render the data as text (textContent, template escaping) or sanitize it with DOMPurify before it reaches an HTML sink."),
+        ("Cross-site scripting (XSS)", "Dados do usuário são escritos numa página HTML sem escape (innerHTML, document.write, res.send de HTML); um script carregado nos dados roda no navegador do visitante.",
+         "Renderize os dados como texto (textContent, escape do template) ou sanitize com DOMPurify antes de chegar a um destino HTML.")),
     "open-redirect": (
         ("Open redirect", "The app redirects to a URL taken from the request, which helps phishing.",
          "Redirect only to relative paths or to an allowlist of hosts."),

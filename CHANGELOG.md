@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `taint-slice` reports cross-site scripting (`CWE-79`) in JavaScript and TypeScript: `.innerHTML`/`.outerHTML` assignments, `insertAdjacentHTML`, `document.write`, `dangerouslySetInnerHTML` in JSX, and `res.send`/`res.write` of an HTML template literal or concatenation. `DOMPurify.sanitize`, `escape` and `encodeURIComponent` mark the flow sanitized, and `res.send(JSON.stringify(...))` is not reported.
+
 ## 0.14.0 (2026-12-08)
 
 Changes driven by the [first production pilot](docs/case-studies/first-production-pilot.md).

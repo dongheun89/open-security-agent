@@ -35,7 +35,7 @@ CWE = {
     "sql-injection": "CWE-89", "nosql-injection": "CWE-943", "command-injection": "CWE-78",
     "argument-injection": "CWE-88", "code-injection": "CWE-94", "unsafe-deserialization": "CWE-502",
     "ssrf": "CWE-918", "path-traversal": "CWE-22", "template-injection": "CWE-1336", "open-redirect": "CWE-601",
-    "ldap-injection": "CWE-90",
+    "ldap-injection": "CWE-90", "xss": "CWE-79",
 }
 
 # ----------------------------------------------------------------------------- Python model
@@ -472,6 +472,12 @@ JS_SINKS = (
     ("open-redirect", re.compile(r"\bres\.redirect\s*\(")),
     ("unsafe-deserialization", re.compile(r"\b(?:serialize\.unserialize|node-serialize|yaml\.load)\s*\(")),
     ("template-injection", re.compile(r"\b(?:ejs\.render|pug\.render|handlebars\.compile|_\.template)\s*\(")),
+    ("xss", re.compile(r"\.insertAdjacentHTML\s*\(|\bdocument\.write(?:ln)?\s*\(|\bres\.(?:send|write)\s*\(")),
+)
+# Element properties and JSX props assign HTML instead of calling a function, so they have no argument list.
+JS_XSS_ASSIGN = (
+    re.compile(r"\.(?:innerHTML|outerHTML)\s*=(?!=)"),
+    re.compile(r"\bdangerouslySetInnerHTML\s*=\s*\{\s*\{"),
 )
 JS_FUNC_DEF = re.compile(
     r"(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+(?P<fname>[A-Za-z_$][\w$]*)\s*\((?P<fparams>[^)]{0,240})\)\s*\{"
@@ -575,6 +581,30 @@ def _index_js_functions(rel, text, js_index):
         js_index.setdefault(name, []).append((rel, params, body, base_line))
 
 
+def _js_assignment_value(text, pos, limit=4000):
+    """The expression assigned at `pos`: up to an unquoted `;`, a closing brace or the line end."""
+    depth, i, quote = 0, pos, None
+    while i < len(text) and i < pos + limit:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and ch in ";\n":
+            break
+        i += 1
+    return text[pos:i]
+
+
 def _js_taint_in_expr(expr, tainted, line):
     direct = JS_SOURCE.search(expr)
     if direct:
@@ -639,6 +669,24 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
             if name and re.fullmatch(r"[A-Za-z_$][\w$]*", name):
                 tainted[name] = (origin, sanitized, line)
 
+    def record(category, origin, sanitized, line):
+        source_rel, source_line, kind = origin
+        key = (source_rel, source_line, rel, line, category)
+        if key in seen or len(results) >= MAX_FINDINGS:
+            return
+        seen.add(key)
+        results.append({
+            "category": category,
+            "cwe": CWE[category],
+            "severity": "review" if sanitized else "high",
+            "sanitized": sanitized,
+            "sanitizers": [],
+            "source": {"path": source_rel, "line": source_line, "kind": kind},
+            "sink": {"path": rel, "line": line},
+            "chain": list(chain),
+            "interprocedural": len(chain) > 0,
+        })
+
     sink_spans = []
     for category, pattern in JS_SINKS:
         for match in pattern.finditer(text):
@@ -656,7 +704,7 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
             sink_spans.append((match.start(), match.end()))
             line = base_line + text.count("\n", 0, match.start())
             is_vm = category == "code-injection" and "vm." in match.group(0)
-            target_expr = args if category in ("sql-injection", "nosql-injection", "ldap-injection") or is_vm else _split_js_args(args)[0]
+            target_expr = args if category in ("sql-injection", "nosql-injection", "ldap-injection", "xss") or is_vm else _split_js_args(args)[0]
             if category == "sql-injection" and JS_PARAMETERIZED.search(args):
                 continue
             hit = _js_taint_in_expr(target_expr, tainted, line)
@@ -672,22 +720,24 @@ def _js_scan_block(text, rel, base_line, seed_taint, js_index, depth, chain, see
                 is_raw_obj = bool(re.match(r"\s*(?:req|request)\.(?:body|query)\s*(?:,|$)", args))
                 if not (is_where or is_raw_obj):
                     continue
-            source_rel, source_line, kind = origin
-            key = (source_rel, source_line, rel, line, category)
-            if key in seen or len(results) >= MAX_FINDINGS:
+            if category == "xss" and match.group(0).startswith("res."):
+                # res.send(JSON.stringify(...)) is an API response; only an HTML body is a sink.
+                if re.match(r"\s*(?:JSON\.stringify|Buffer\.)", args) or not re.search(r"<[A-Za-z/!]", args):
+                    continue
+                if not re.search(r"`|\+", args):
+                    continue
+            record(category, origin, sanitized, line)
+
+    for pattern in JS_XSS_ASSIGN:
+        for match in pattern.finditer(text):
+            line = base_line + text.count("\n", 0, match.start())
+            hit = _js_taint_in_expr(_js_assignment_value(text, match.end()), tainted, line)
+            if hit is None:
                 continue
-            seen.add(key)
-            results.append({
-                "category": category,
-                "cwe": CWE[category],
-                "severity": "review" if sanitized else "high",
-                "sanitized": sanitized,
-                "sanitizers": [],
-                "source": {"path": source_rel, "line": source_line, "kind": kind},
-                "sink": {"path": rel, "line": line},
-                "chain": list(chain),
-                "interprocedural": len(chain) > 0,
-            })
+            origin, sanitized = hit
+            if origin[0] is None:
+                origin = (rel, origin[1], origin[2])
+            record("xss", origin, sanitized, line)
 
     if depth >= 3 or not js_index:
         return
