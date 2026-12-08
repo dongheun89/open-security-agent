@@ -72,7 +72,7 @@ Open your project in Antigravity, Claude Code, Codex, Cursor, Windsurf, GitHub C
 
 These commands install version 0.14.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.14.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
 
-The agents get nine skills (discovery, audit, architecture, web and API, infrastructure, dependencies, AI and MCP, offensive methodology, retest), 31 read-only MCP tools, and the knowledge base: 151 notes in 22 domains, each with primary sources and mapped to OWASP Top 10:2025, OWASP ASVS 5.0 and MITRE ATT&CK.
+The agents get ten skills (discovery, audit, architecture, web and API, infrastructure, dependencies, AI and MCP, offensive methodology, black-box execution, retest), 31 read-only MCP tools, and the knowledge base: 155 notes in 22 domains, each with primary sources and mapped to OWASP Top 10:2025, OWASP ASVS 5.0 and MITRE ATT&CK.
 
 ## Meet the team
 

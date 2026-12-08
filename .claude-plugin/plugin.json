@@ -1,7 +1,7 @@
 {
   "name": "open-security-agent",
   "version": "0.14.0",
-  "description": "AI-powered cybersecurity team plugin for coding agents: Phase 0 stack discovery, 151 indexed knowledge and architecture notes, static access-control, taint, crypto and Kubernetes analysis, findings and fixes reports, evidence-led Red Team review, systemic fixes, and automated retesting.",
+  "description": "AI-powered cybersecurity team plugin for coding agents: Phase 0 stack discovery, 155 indexed knowledge and architecture notes, static access-control, taint, crypto and Kubernetes analysis, black-box scanner verification with non-LLM oracles, findings and fixes reports, evidence-led Red Team review, systemic fixes, and automated retesting.",
   "author": {
     "name": "Bernardo Araújo Iannini",
     "url": "https://github.com/iannini25"
@@ -41,6 +41,7 @@
     "./skills/cybersec-ai-mcp",
     "./skills/cybersec-retest",
     "./skills/cybersec-offensive",
+    "./skills/cybersec-blackbox-pentest",
     "./.claude/skills/open-security-agent-review"
   ]
 }
