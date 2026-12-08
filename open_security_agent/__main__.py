@@ -300,8 +300,12 @@ def main():
         _write(args.out, json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
         if args.md:
             _write(args.md, blackbox.markdown(ledger))
+        dropped = blackbox.dropped(ledger["sources"])
+        if dropped:
+            print("Some exports produced no rows and were recorded with a reason: "
+                  + "; ".join(f"{item['path']} ({item['reason']})" for item in dropped), file=sys.stderr)
         data = {"ledger": str(args.out), "surfaces": len(ledger["surfaces"]),
-                "sources": len(ledger["sources"])}
+                "sources": len(ledger["sources"]), "dropped": len(dropped)}
     elif args.command == "scan-secrets":
         data = secret_scan.scan(args.gitleaks, args.scope, args.source)
         if args.format == "sarif":
