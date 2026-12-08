@@ -27,11 +27,12 @@ Most cryptographic failures in applications are a wrong primitive, a reused nonc
 - Tokens, reset codes or keys generated with a general-purpose generator (`Math.random`, `random.random`, `rand()`) instead of the operating system CSPRNG.
 - Secrets, MACs or tokens compared with `==`, which leaks the position of the first difference through timing.
 - Passwords stored with a plain or salted fast hash (SHA-256, SHA-512), or with a slow hash whose work factor was set years ago and never raised.
+- Argon2 memory set too low for its parallelism: a server-grade authentication backend keeps memory well above parallelism (Authelia, built on go-crypt, defaults Argon2id to 3 iterations, 64 MiB of memory and 4 lanes, and its config validator rejects a memory value below a fixed multiple of the parallelism). PBKDF2 tuned below modern floors (SHA-512 under 310,000 iterations, SHA-256 under 600,000) or using `pbkdf2-sha1`.
 - An algorithm chosen by the caller, for example a JWT `alg` header accepted without an allowlist.
 
 ## Defensive pattern
 
-Use authenticated encryption: AES-256-GCM or ChaCha20-Poly1305, with a nonce that is unique per key by construction, or an extended-nonce or misuse-resistant mode when many writers share a key. Hash with SHA-256 or longer, sign with Ed25519, ECDSA P-256 or RSA of at least 3072 bits, and plan the move described in the post-quantum note. Draw randomness from `secrets`, `crypto.randomBytes`, `crypto/rand` or `getrandom`. Compare secrets in constant time (`hmac.compare_digest`, `crypto.timingSafeEqual`). Store passwords with Argon2id; OWASP's minimum is 19 MiB of memory, 2 iterations and 1 degree of parallelism. Where Argon2id is unavailable use scrypt (N=2^17, r=8, p=1), then bcrypt with a work factor of at least 10 and a 72-byte input limit, then PBKDF2-HMAC-SHA256 with 600,000 iterations when FIPS validation is required. Store the parameters with each hash and rehash on the next successful login when they are raised.
+Use authenticated encryption: AES-256-GCM or ChaCha20-Poly1305, with a nonce that is unique per key by construction, or an extended-nonce or misuse-resistant mode when many writers share a key. Hash with SHA-256 or longer, sign with Ed25519, ECDSA P-256 or RSA of at least 3072 bits, and plan the move described in the post-quantum note. Draw randomness from `secrets`, `crypto.randomBytes`, `crypto/rand` or `getrandom`. Compare secrets in constant time (`hmac.compare_digest`, `crypto.timingSafeEqual`). Store passwords with Argon2id; OWASP's floor is 19 MiB of memory, 2 iterations and 1 degree of parallelism, and a production authentication server tunes higher (Authelia ships 64 MiB, 3 iterations, 4 lanes). Keep the memory cost well above the parallelism, not a small multiple of it. Where Argon2id is unavailable use scrypt (N=2^17, r=8, p=1), then bcrypt with a work factor of at least 10 and a 72-byte input limit, then PBKDF2-HMAC-SHA256 with 600,000 iterations when FIPS validation is required. Store the parameters with each hash and rehash on the next successful login when they are raised.
 
 ## Verification
 
@@ -40,6 +41,7 @@ Search the code and configuration for the weak names above and confirm each hit 
 ## Primary references
 
 - [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+- [Authelia password hashing defaults and validation (reference baseline)](https://www.authelia.com/reference/guides/passwords/)
 - [OWASP Cryptographic Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html)
 - [NIST SP 800-38D, Galois/Counter Mode](https://csrc.nist.gov/pubs/sp/800/38/d/final)
 - [MITRE CWE-916](https://cwe.mitre.org/data/definitions/916.html)

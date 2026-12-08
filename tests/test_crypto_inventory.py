@@ -27,6 +27,13 @@ class CryptoInventoryTest(unittest.TestCase):
                          [("classically-weak", "MD5"), ("classically-weak", "SHA-1"),
                           ("classically-weak", "DES"), ("classically-weak", "ECB mode")])
 
+    def test_pkcs1_v15_encryption_is_weak_but_rs256_signatures_are_not(self):
+        self.assertEqual(labels('jwe alg "RSA1_5"'), [("classically-weak", "RSA PKCS#1 v1.5 encryption")])
+        self.assertEqual(labels("cipher RSAES-PKCS1-v1_5"), [("classically-weak", "RSA PKCS#1 v1.5 encryption")])
+        # RS256 / RSASSA signatures and OAEP are not the Bleichenbacher-prone encryption padding.
+        self.assertEqual(labels('jws alg "RS256"'), [("quantum-vulnerable", "RSA")])
+        self.assertEqual(labels("from Crypto.Cipher import PKCS1_OAEP"), [])
+
     def test_ordinary_words_are_not_reported(self):
         for text in ("release 2.4.0-rc2 and v1.0-rc4", "describes the address", "mdsal sha256 sha-512 aes-256-gcm",
                      "versa parsable desk", "p256dh", "the des of it", "id=RS2560"):

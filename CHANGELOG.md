@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 (2026-12-08)
+
+### Fixed
+
+- `taint-slice` no longer fabricates cross-module call chains when two functions share a name. Interprocedural resolution now follows the importing file's module aliases (absolute and relative imports), so `rc.assess(x)` resolves to the `coverage` module it was imported from and not to another module's `assess`. On a repository that imports one module under the name of another (as the MCP server does), this removes the false path-traversal, LDAP and NoSQL findings the orchestrator's file walk produced; the self-scan drops from 60 flows to 4.
+- A bare `obj.search(a, b)` is treated as an LDAP filter sink only when the receiver names a directory connection (`ldap`, `conn`, `connection`, `directory`), so `re.search(pattern, text)` and ORM or index `search` calls are no longer reported as `ldap-injection` (`CWE-90`). python-ldap `search_s`/`search_ext_s` and an `ldap`/`conn` receiver's `search` still report.
+- `finding.relative_location` (and `secure_relative_path`) are recognized as path-containment sanitizers, so a request value resolved through them before a file open is reported as `review` rather than a high `path-traversal`.
 
 ### Added
 
@@ -9,6 +15,15 @@
 - `scan` and `assess --scanner` import a `semgrep --json` export: rule id, path and start line become finding candidates with stable IDs and JSON pointers back to each result, and the matched source (`extra.lines`) is never copied into the report.
 - `dockerfile` reviews the final stage of a Dockerfile, or of every Dockerfile under `--scope`, and `assess` runs it with the other analyzers: no `USER` instruction or `USER root`/`0`, `ADD` from a remote URL, a base image with no tag or `:latest` (`--image-digests` adds a tag without a digest), and `curl`/`wget` piped into a shell. Line continuations, comments, JSON-form `ADD`, multi-stage builds and stage references are handled; only the final stage is checked, and quoted text is not followed.
 - `review` and `review-manifests` accept `--readonly-root`, an opt-in rule `K18` that reviews every container whose `securityContext.readOnlyRootFilesystem` is not `true`, pointing at the field and recording `true`, `false` or `unset`. It stays out of `linux-policy`, so the upstream Pod Security benchmark is unchanged.
+- `crypto-inventory` detects RSA PKCS#1 v1.5 *encryption* padding (`RSAES-PKCS1`, JWE `RSA1_5`), which is Bleichenbacher-prone (`CWE-327`). It deliberately does not match RSASSA / RS256 signatures or OAEP, so JWT signing is not flagged.
+
+### Changed
+
+- The post-quantum migration note now lists the application-library API surface a review should recognize: pycryptodome / `Cryptodome.*` (`Crypto.PublicKey.MLKEM`/`MLDSA`/`SLHDSA`, `Crypto.Signature.mldsa`/`slhdsa`, the `Hybrid` X-Wing KEMs, and the quantum-vulnerable `RSA`/`ECC`/`DSA`/`ElGamal`/`DH`) and Go 1.27 `crypto/mldsa`, with Authelia's ML-DSA OIDC signing as a real graceful-negotiation example. The password-hashing note adds a production Argon2id baseline (Authelia / go-crypt: 64 MiB, 3 iterations, 4 lanes) and the memory-must-exceed-parallelism and PBKDF2 iteration-floor review signals. `crypto-inventory` already classifies pycryptodome and its `Cryptodome` twin through token matching.
+
+### Notes
+
+The Go routes, JS/TS XSS sinks, semgrep import, Dockerfile review and `K18` landed as merged pull requests. The taint-slice name-collision fix was prompted by a review that scanned the toolkit against itself, and the post-quantum and password-hashing enrichments were adapted from a study of the pycryptodome and Authelia projects; no code was copied. 267 tests, 162 note hashes, 103 retrieval cases (100/100 top-1).
 
 ## 0.14.0 (2026-12-08)
 

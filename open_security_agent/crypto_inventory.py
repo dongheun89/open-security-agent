@@ -74,6 +74,9 @@ RULES = (
     ("classically-weak", "RC4", r"RC[24]|(?i:arcfour|rc4[-_](?:sha|md5|40|128|hmac)[-_a-z0-9]*)"),
     ("classically-weak", "Blowfish", r"(?i:blowfish|bf[-_](?:cbc|ecb|cfb|ofb))"),
     ("classically-weak", "ECB mode", r"(?i:(?:aes[-_]?(?:128|192|256)?[-_])ecb|mode[-_.]ecb)|ECB"),
+    # RSA PKCS#1 v1.5 *encryption* padding is Bleichenbacher-prone; match only the unambiguous
+    # encryption spellings (RSAES-PKCS1, JWE RSA1_5), never RSASSA/RS256 signatures.
+    ("classically-weak", "RSA PKCS#1 v1.5 encryption", r"(?i:rsaes[-_]?pkcs1(?:[-_]?v?1_?5)?|rsa1_5)"),
     ("classically-weak", "Legacy TLS/SSL", r"(?i:sslv[23]|tlsv1(?:\.[01])?(?![0-9.])|tls[-_]?1[._][01](?![0-9]))"),
     ("grover-margin", "AES-128", r"(?i:aes[-_]?128(?:[-_]?(?:gcm|cbc|ctr|ccm|ocb|wrap))?)"),
 )
@@ -135,6 +138,7 @@ CBOM_META = {
     "RC4": ("stream-cipher", None, 0, 0),
     "Blowfish": ("block-cipher", "64", 0, 0),
     "ECB mode": ("block-cipher", None, 0, 0),
+    "RSA PKCS#1 v1.5 encryption": ("pke", None, 112, 0),
     "Legacy TLS/SSL": ("other", None, 0, 0),
     "AES-128": ("block-cipher", "128", 128, 1),
 }

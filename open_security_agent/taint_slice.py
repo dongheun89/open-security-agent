@@ -54,6 +54,7 @@ SANITIZERS = frozenset({
     "secure_filename", "werkzeug.utils.secure_filename", "html.escape", "escape", "markupsafe.escape",
     "bleach.clean", "re.escape", "urllib.parse.quote", "parse_obj", "model_validate", "validate", "clean",
     "sanitize", "normalize_path", "safe_join", "werkzeug.security.safe_join", "abs", "len", "hashlib.sha256",
+    "relative_location", "secure_relative_path",
 })
 # What each sanitizer neutralises. A name not listed here neutralises any category.
 SANITIZER_COVERS = {
@@ -64,6 +65,7 @@ SANITIZER_COVERS = {
     "html.escape": {"template-injection"}, "escape": {"template-injection"}, "markupsafe.escape": {"template-injection"},
     "bleach.clean": {"template-injection"}, "re.escape": set(),
     "urllib.parse.quote": {"ssrf", "open-redirect", "path-traversal"},
+    "relative_location": {"path-traversal"}, "secure_relative_path": {"path-traversal"},
 }
 
 
@@ -76,6 +78,42 @@ def _covers(label, category):
 
 
 PARAMETERIZED_SQL = frozenset({"execute", "executemany", "exec_driver_sql"})
+LDAP_RECEIVER = re.compile(r"ldap|conn|connection|directory|\bdc\b|ad_?conn")
+
+
+def _dotted_module(rel):
+    """The dotted import path a repository file defines, e.g. open_security_agent/coverage.py -> open_security_agent.coverage."""
+    parts = rel[:-3].split("/") if rel.endswith(".py") else rel.split("/")
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _import_aliases(rel, tree):
+    """alias -> dotted module path for the module-level imports of one file, resolving relative imports.
+
+    `from open_security_agent import coverage as rc` gives rc -> open_security_agent.coverage, so a later
+    `rc.assess(...)` resolves to that file even when another package also has a coverage.py.
+    """
+    package = _dotted_module(rel).rsplit(".", 1)[0] if "/" in rel or "." in _dotted_module(rel) else ""
+    if rel.split("/")[-1] == "__init__.py":
+        package = _dotted_module(rel)
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                aliases[name.asname or name.name.split(".")[0]] = name.name
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package.split(".") if package else []
+                base = base[:len(base) - (node.level - 1)] if node.level > 1 else base
+                prefix = ".".join(base + ([node.module] if node.module else []))
+            else:
+                prefix = node.module or ""
+            for name in node.names:
+                if name.name != "*":
+                    aliases[name.asname or name.name] = f"{prefix}.{name.name}" if prefix else name.name
+    return aliases
 
 
 def _qual(node):
@@ -141,7 +179,12 @@ def _sink(call):
         if target is None and len(args) >= 3 and last in ("search_s", "search_ext_s", "search_st", "async_search"):
             target = args[2]
         elif target is None and len(args) >= 2 and last == "search":
-            target = args[1]
+            # Bare `search(base, filter)` is only LDAP when the receiver names a connection, so a generic
+            # `re.search`, `collection.search` or `index.search` is not misread as an LDAP filter.
+            receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+            receiver_name = receiver.id.lower() if isinstance(receiver, ast.Name) else ""
+            if LDAP_RECEIVER.search(receiver_name):
+                target = args[1]
         if target is not None and not isinstance(target, ast.Constant):
             return ("ldap-injection", [target], None)
     if last in ("find", "find_one", "find_one_and_update", "find_one_and_delete", "find_one_and_replace",
@@ -181,8 +224,12 @@ class _Index:
     def __init__(self):
         self.functions = {}
         self.methods = {}
+        self.module_file = {}   # dotted module path -> the repository file that defines it
+        self.imports = {}       # calling file -> {alias: dotted module path}
 
     def add(self, rel, tree):
+        self.module_file[_dotted_module(rel)] = rel
+        self.imports[rel] = _import_aliases(rel, tree)
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.functions.setdefault(node.name, []).append((rel, node))
@@ -191,14 +238,25 @@ class _Index:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         self.methods.setdefault((node.name, item.name), []).append((rel, item))
 
-    def candidates(self, func_node, last):
-        """Functions a call may reach. `Class.method(...)` resolves to that class only."""
+    def candidates(self, func_node, last, rel=None):
+        """Functions a call may reach. `Class.method(...)` resolves to that class only.
+
+        When the receiver is an imported module alias that maps to one repository file,
+        the search is narrowed to that file so two functions that share a name in
+        different modules (for example two `coverage.py`) do not fabricate a cross-module chain.
+        """
         if isinstance(func_node, ast.Attribute) and isinstance(func_node.value, ast.Name):
             owner = func_node.value.id
             if (owner, last) in self.methods:
                 return self.methods[(owner, last)]
             if any(key[0] == owner for key in self.methods):
                 return []  # a known class without that method: a base class or a library handles it
+            module = self.imports.get(rel, {}).get(owner)
+            target_file = self.module_file.get(module) if module else None
+            if target_file is not None:
+                scoped = [entry for entry in self.functions.get(last, []) if entry[0] == target_file]
+                if scoped:
+                    return scoped
         return self.functions.get(last, [])
 
 
@@ -378,7 +436,7 @@ class _Analyzer:
             return merged.sanitized(name) if merged is not None else None
 
         callee = None if isinstance(node.func, ast.Attribute) and not isinstance(node.func.value, ast.Name) else last
-        targets = self.index.candidates(node.func, callee) if callee else []
+        targets = self.index.candidates(node.func, callee, rel) if callee else []
         if targets and depth < MAX_DEPTH and (any(arg_tags) or any(kw_tags.values())):
             results = []
             for callee_rel, func in targets[:4]:

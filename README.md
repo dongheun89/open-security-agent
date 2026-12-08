@@ -61,21 +61,21 @@ Bring results from scanners you already use with `--scanner trivy=trivy.json` (C
 
 Open your project in Antigravity, Claude Code, Codex, Cursor, Windsurf, GitHub Copilot, Gemini CLI, OpenCode or DeepSeek and paste:
 
-> Install the Open Security Agent plugin from `https://github.com/iannini25/open-security-agent` into this project. Run `uvx open-security-agent@0.14.0 install --client all --project .` (or clone the repo and run `python3 -m open_security_agent install --client all --project <this-project>` if `uvx` is unavailable). Once installed, activate the `cybersec-discovery` skill, fingerprint this repository's stack, map trust boundaries and STRIDE threats, and lead an evidence-based Red Team review of our highest-risk controls.
+> Install the Open Security Agent plugin from `https://github.com/iannini25/open-security-agent` into this project. Run `uvx open-security-agent@0.15.0 install --client all --project .` (or clone the repo and run `python3 -m open_security_agent install --client all --project <this-project>` if `uvx` is unavailable). Once installed, activate the `cybersec-discovery` skill, fingerprint this repository's stack, map trust boundaries and STRIDE threats, and lead an evidence-based Red Team review of our highest-risk controls.
 
 | Coding agent | Install |
 | --- | --- |
-| **All supported layouts** | `uvx open-security-agent@0.14.0 install --client all --project .` |
+| **All supported layouts** | `uvx open-security-agent@0.15.0 install --client all --project .` |
 | **Claude Code** | `/plugin marketplace add iannini25/open-security-agent` then `/plugin install open-security-agent@open-security-agent` |
-| **Antigravity** | `git clone --branch v0.14.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
+| **Antigravity** | `git clone --branch v0.15.0 --depth 1 https://github.com/iannini25/open-security-agent.git ~/.gemini/config/plugins/open-security-agent` (or `--client antigravity`) |
 | **Gemini CLI** | `gemini extensions install https://github.com/iannini25/open-security-agent` |
-| **Codex** | `uvx open-security-agent@0.14.0 install --client codex --project .` |
-| **Cursor** | `uvx open-security-agent@0.14.0 install --client cursor --project .` |
-| **Windsurf** | `uvx open-security-agent@0.14.0 install --client windsurf --project .` |
-| **GitHub Copilot** | `uvx open-security-agent@0.14.0 install --client copilot --project .` |
-| **OpenCode / DeepSeek** | `uvx open-security-agent@0.14.0 install --client opencode --project .` (or `--client deepseek`) |
+| **Codex** | `uvx open-security-agent@0.15.0 install --client codex --project .` |
+| **Cursor** | `uvx open-security-agent@0.15.0 install --client cursor --project .` |
+| **Windsurf** | `uvx open-security-agent@0.15.0 install --client windsurf --project .` |
+| **GitHub Copilot** | `uvx open-security-agent@0.15.0 install --client copilot --project .` |
+| **OpenCode / DeepSeek** | `uvx open-security-agent@0.15.0 install --client opencode --project .` (or `--client deepseek`) |
 
-These commands install version 0.14.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.14.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
+These commands install version 0.15.0 from [PyPI](https://pypi.org/project/open-security-agent/). With pip: `pip install open-security-agent==0.15.0`. Every [release](https://github.com/iannini25/open-security-agent/releases) carries the wheel, the source archive, a CycloneDX SBOM and a build provenance attestation you can check with `gh attestation verify <file> --repo iannini25/open-security-agent`. The installer never overwrites files you changed unless you pass `--force`. [Agent setup guide](docs/clients.md)
 
 The agents get ten skills (discovery, audit, architecture, web and API, infrastructure, dependencies, AI and MCP, offensive methodology, black-box execution, retest), 31 read-only MCP tools, and the knowledge base: 157 notes in 22 domains, each with primary sources and mapped to OWASP Top 10:2025, OWASP ASVS 5.0 and MITRE ATT&CK.
 
@@ -133,7 +133,7 @@ The analysis commands read local files inside a declared `--scope`, never run th
 | Knowledge base | `search`, `retrieve`, `list`, `index` |
 | Setup and demos | `install`, `demo`, `replay-demo` |
 
-Try it without installing anything else: `uvx open-security-agent@0.14.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
+Try it without installing anything else: `uvx open-security-agent@0.15.0 demo` reviews two versions of a Kubernetes worker and shows which risky declarations the fix removed.
 
 ![Manifest retest for invoice-worker. Both privileged mode and privilege escalation changed from true to false.](assets/retest.png)
 

@@ -97,6 +97,58 @@ class PythonSliceTest(unittest.TestCase):
         )})
         self.assertIn(("ldap-injection", "ldap.py", False), flows(report))
 
+    def test_generic_search_is_not_ldap(self):
+        # re.search and a non-connection receiver must not be read as an LDAP filter.
+        report = run({"q.py": (
+            "import re\nfrom flask import request\n"
+            "def h(index, results):\n"
+            "    q = request.args['q']\n"
+            "    re.search(q, 'data')\n"
+            "    index.search('base', q)\n"
+            "    results.search(q, 5)\n"
+        )})
+        self.assertEqual([f for f in report["findings"] if f["category"] == "ldap-injection"], [])
+
+    def test_ldap3_connection_search_is_reported(self):
+        report = run({"d.py": (
+            "from flask import request\n"
+            "def h(connection):\n"
+            "    u = request.args['u']\n"
+            "    connection.search('dc=x', '(uid=' + u + ')')\n"
+        )})
+        self.assertIn(("ldap-injection", "d.py", False), flows(report))
+
+    def test_same_name_in_two_modules_does_not_fabricate_a_chain(self):
+        # One module's assess() only measures length; another's opens a path. A tool calling the
+        # first by its import alias must not reach the second's file-open sink.
+        report = run({
+            "srv.py": ("from flask import request\nimport worka as a\n"
+                       "def tool():\n    p = request.args['p']\n    return a.assess(p)\n"),
+            "worka.py": "def assess(v):\n    return len(v)\n",
+            "workb.py": "def assess(path):\n    open(path).read()\n",
+        })
+        self.assertEqual(report["findings"], [])
+
+    def test_two_modules_share_a_basename(self):
+        # pkg1/util.py and pkg2/util.py both define read(); the alias picks the right file.
+        report = run({
+            "srv.py": ("from flask import request\nfrom pkg1 import util\n"
+                       "def tool():\n    p = request.args['p']\n    return util.read(p)\n"),
+            "pkg1/__init__.py": "",
+            "pkg1/util.py": "def read(v):\n    return v.upper()\n",
+            "pkg2/__init__.py": "",
+            "pkg2/util.py": "def read(path):\n    open(path).read()\n",
+        })
+        self.assertEqual(report["findings"], [])
+
+    def test_relative_location_is_a_path_sanitizer(self):
+        report = run({"c.py": (
+            "from flask import request\nfrom open_security_agent import finding\n"
+            "def h():\n    p = request.args['p']\n    rel = finding.relative_location(p)\n    open(rel).read()\n"
+        )})
+        traversal = [f for f in report["findings"] if f["category"] == "path-traversal"]
+        self.assertEqual([f["severity"] for f in traversal], ["review"])
+
 
 class JavaScriptSliceTest(unittest.TestCase):
     def test_express_sql_command_and_parameterized(self):
