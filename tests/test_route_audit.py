@@ -180,6 +180,64 @@ class GoRouterTest(unittest.TestCase):
         self.assertEqual((report["route_count"], report["findings"]), (0, []))
 
 
+class SpringControllerTest(unittest.TestCase):
+    def test_spring_controller_routes_guards_and_object_path(self):
+        report = audit({"src/main/java/com/acme/orders/OrderController.java": (
+            "package com.acme.orders;\n"
+            "import org.springframework.web.bind.annotation.*;\n"
+            "@RestController\n"
+            "@RequestMapping(\"/orders\")\n"
+            "public class OrderController {\n"
+            "    @PreAuthorize(\"hasRole('USER')\")\n"
+            "    @GetMapping(\"/{orderId}\")\n"
+            "    public Order get(@PathVariable Long orderId) { return null; }\n"
+            "    // @DeleteMapping(\"/commented\") is not a route\n"
+            "    @DeleteMapping(\"/{orderId}\")\n"
+            "    public void delete(@PathVariable Long orderId) { }\n"
+            "}\n"
+        )})
+        self.assertEqual(report["by_framework"].get("spring"), 2)
+        routes = {(r["method"], r["path"]): r for r in report["routes"]}
+        self.assertEqual(routes[("GET", "/orders/{orderId}")]["guards"], ["PreAuthorize"])
+        self.assertEqual(routes[("DELETE", "/orders/{orderId}")]["guards"], [])
+        self.assertTrue(routes[("DELETE", "/orders/{orderId}")]["object_scoped"])
+        self.assertIn(("DELETE", "/orders/{orderId}", "high"), signals(report))
+
+    def test_class_guard_applies_unless_method_declares_its_own(self):
+        report = audit({"ReportController.java": (
+            "@Controller\n"
+            "@RequestMapping(value = \"/reports\", produces = \"application/json\")\n"
+            "@Secured(\"ROLE_ADMIN\")\n"
+            "public class ReportController {\n"
+            "    @RequestMapping(method = RequestMethod.POST, value = \"/{id}\")\n"
+            "    public void update(@PathVariable Long id) { }\n"
+            "    @GetMapping(\"/health\")\n"
+            "    @PermitAll\n"
+            "    public String health() { return \"ok\"; }\n"
+            "}\n"
+        )})
+        routes = {(r["method"], r["path"]): r for r in report["routes"]}
+        self.assertEqual(routes[("POST", "/reports/{id}")]["guards"], ["Secured"])
+        self.assertTrue(routes[("GET", "/reports/health")]["public_marked"])
+        self.assertEqual(routes[("GET", "/reports/health")]["guards"], [])
+        self.assertEqual(report["finding_count"], 0)
+
+
+class ScanBudgetTest(unittest.TestCase):
+    def test_java_files_do_not_consume_the_python_js_budget(self):
+        files = {"AOne.java": "@RestController\n@RequestMapping(\"/a\")\nclass A {}\n",
+                 "ATwo.java": "@RestController\n@RequestMapping(\"/b\")\nclass B {}\n",
+                 "zz/api.py": "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/items')\ndef read(): ...\n"}
+        with tempfile.TemporaryDirectory() as temp:
+            for rel, body in files.items():
+                path = Path(temp) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            report = route_audit.audit_routes(temp, max_files=2)
+        self.assertEqual(report["by_framework"].get("python"), 1)
+        self.assertEqual(report["files_skipped"].get("limit-reached"), None)
+
+
 class RobustnessTest(unittest.TestCase):
     def test_syntax_error_is_counted_not_raised(self):
         report = audit({"broken.py": "def (:\n", "ok.js": "const app=require('express')()\napp.get('/x/:id',h)\n"})
