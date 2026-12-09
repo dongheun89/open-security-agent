@@ -100,6 +100,22 @@ TAINT_CASES = (
             "    return sqlite3.connect(':memory:').execute('SELECT * FROM u WHERE n = ?', (request.args['name'],))\n"
         ),
     }),
+    ("python-sqlalchemy-core-bound-clean", False, {
+        "svc.py": (
+            "from sqlalchemy import update, select\nfrom flask import request\n"
+            "def up(conn):\n    name = request.args['name']\n"
+            "    conn.execute(update(Model).where(Model.id == 1).values(name=name))\n"
+            "    return conn.execute(select(Model).where(Model.name == name))\n"
+        ),
+    }),
+    ("python-name-collision-ambiguous-receiver-clean", False, {
+        "portal.py": (
+            "from flask import request\nclass Portal:\n    def handle(self):\n"
+            "        v = request.args['q']\n        self.service.executar(v)\n"
+        ),
+        "a/billing.py": "def executar(value):\n    cur.execute('SELECT * FROM t WHERE x = ' + value)\n",
+        "b/other.py": "def executar(value):\n    cur.execute('DELETE FROM t WHERE x = ' + value)\n",
+    }),
     ("python-nosql-where-injection", True, {
         "api.py": (
             "from flask import Flask, request\napp = Flask(__name__)\n"

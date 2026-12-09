@@ -165,6 +165,13 @@ NON_PROD_DIRS = frozenset({
     "sample", "samples", "demo", "demos", "doc", "docs", "documentation",
     "benchmark", "benchmarks", "e2e", "cypress", "playwright", "codefixes",
 })
+# AI-agent harness configuration holds natural-language instructions, not crypto code. The
+# agent-config and skill-audit analyzers read these as data; scanning their prose for crypto
+# misuse flagged phrases like "TLS verification disabled" in an auditor agent's own instructions.
+AGENT_CONFIG_DIRS = frozenset({
+    ".codex", ".claude", ".cursor", ".gemini", ".opencode", ".continue", ".windsurf",
+    ".aider", ".roo", ".cline", ".kilocode", ".github-agents",
+})
 DOC_EXTENSIONS = frozenset({".md", ".markdown", ".rst", ".adoc", ".txt"})
 # Translations, lockfiles, vendored and built output mention algorithm names without using them.
 # In the first real-use study 141 of 161 "production" candidates were translated prose.
@@ -192,7 +199,7 @@ def classify_surface(rel_path):
     parts_lower = {part.lower() for part in p.parts[:-1]}
     if parts_lower & DATA_DIRS or p.name.lower() in DATA_FILES or DATA_FILE_RE.search(p.name):
         return "generated-or-data"
-    if parts_lower & NON_PROD_DIRS:
+    if parts_lower & NON_PROD_DIRS or parts_lower & AGENT_CONFIG_DIRS:
         return "test-or-doc"
     name_lower = p.name.lower()
     if TEST_FILE_RE.search(name_lower):
