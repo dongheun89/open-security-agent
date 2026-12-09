@@ -1,8 +1,8 @@
 """Structural route-table extraction and neighbor-difference access-control auditing.
 
 Builds a route table (framework, method, path, handler, guards) from Python web frameworks
-with the standard-library `ast` module and from Express/NestJS/Next.js and Go routers with a
-brace-balanced structural reader, then reports the access-control class that a flat regex misses: a mutating
+with the standard-library `ast` module and from Express/NestJS/Next.js, Go and Spring/Java controllers
+with a brace-balanced structural reader, then reports the access-control class that a flat regex misses: a mutating
 or object-scoped route that carries no authorization guard while a sibling route in the same
 router, blueprint, or controller does. The codebase's own neighbours set the expectation, so
 the signal is precise. Nothing is executed and no source line is echoed; findings carry a
@@ -395,6 +395,186 @@ def _decorator_before(text, pos, pattern):
     return bool(pattern.search(window))
 
 
+# --------------------------------------------------------------------------- Java / Spring (structural)
+
+SPRING_MAPPINGS = {"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT",
+                   "DeleteMapping": "DELETE", "PatchMapping": "PATCH", "RequestMapping": None}
+SPRING_CONTROLLERS = frozenset({"RestController", "Controller"})
+SPRING_GUARDS = frozenset({"PreAuthorize", "Secured", "RolesAllowed", "PermitAll", "DenyAll"})
+JAVA_CLASS = re.compile(r"\b(?:class|interface)\s+(?P<name>\w+)")
+JAVA_METHOD_NAME = re.compile(r"(\w+)\s*\(")
+JAVA_ANNOTATION = re.compile(r"@([A-Za-z_][\w.]*)")
+
+
+def _java_strip_comments(text):
+    """Blank comments while keeping string literals intact, so annotations inside comments are ignored."""
+    def blank(match):
+        token = match.group(0)
+        if token.startswith(("//", "/*")):
+            return re.sub(r"[^\n]", " ", token)
+        return token
+    return re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', blank, text, flags=re.S)
+
+
+def _java_close(text, open_pos):
+    """Index of the parenthesis closing the one at open_pos (string-aware), or the last index if unbalanced."""
+    depth = 0
+    i = open_pos
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\"'":
+            j = i + 1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n - 1
+
+
+def _java_headers(text):
+    """Declaration headers: the text between structural delimiters ({ } ;) outside parentheses and strings."""
+    headers = []
+    start = 0
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\"'":
+            j = i + 1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in "{};":
+            headers.append((start, text[start:i]))
+            start = i + 1
+        i += 1
+    return headers
+
+
+def _java_annotations(header):
+    """(name, raw-arguments-or-None) for each annotation in a header, skipping strings."""
+    found = []
+    i = 0
+    n = len(header)
+    while i < n:
+        ch = header[i]
+        if ch in "\"'":
+            j = i + 1
+            while j < n and header[j] != ch:
+                j += 2 if header[j] == "\\" else 1
+            i = j + 1
+            continue
+        match = JAVA_ANNOTATION.match(header, i) if ch == "@" else None
+        if match is None:
+            i += 1
+            continue
+        name = match.group(1).rsplit(".", 1)[-1]
+        end = match.end()
+        probe = end
+        while probe < n and header[probe].isspace():
+            probe += 1
+        if probe < n and header[probe] == "(":
+            close = _java_close(header, probe)
+            found.append((name, header[probe + 1:close]))
+            i = close + 1
+        else:
+            found.append((name, None))
+            i = end
+    return found
+
+
+def _java_mapping_path(args):
+    if not args:
+        return None
+    named = re.search(r"\b(?:value|path)\s*=\s*", args)
+    chunk = args[named.end():] if named else (args if args.lstrip()[:1] in ('"', "{") else "")
+    match = re.search(r'"((?:\\.|[^"\\])*)"', chunk)
+    return match.group(1) if match else None
+
+
+def _java_mapping_methods(name, args):
+    if name != "RequestMapping":
+        return [SPRING_MAPPINGS[name]]
+    match = re.search(r"\bmethod\s*=\s*(\{[^}]*\}|[\w.]+)", args or "")
+    if match is None:
+        return ["ALL"]  # unspecified method: every HTTP method is mapped
+    methods = [w.upper() for w in re.findall(r"[A-Za-z]+", match.group(1)) if w.upper() in HTTP_METHODS]
+    return methods or ["ALL"]
+
+
+def _java_authorization(annotations):
+    """(has_own_annotation, guard_labels, public) for Spring Security and JSR-250 annotations."""
+    own = False
+    guards = []
+    public = False
+    for name, args in annotations:
+        if name not in SPRING_GUARDS:
+            continue
+        own = True
+        if PUBLIC_TOKEN.search(f"{name} {args or ''}"):
+            public = True
+        else:
+            guards.append(name)
+    return own, guards, public
+
+
+def _java_routes(text, rel):
+    """Spring MVC routes: class-level @RequestMapping prefix plus method-level mapping annotations.
+
+    Method-level @PreAuthorize/@Secured/@RolesAllowed replace the class-level guard, as Spring method
+    security does; otherwise the class-level guard applies. SecurityFilterChain rules are not read.
+    """
+    text = _java_strip_comments(text)
+    routes = []
+    controller = None
+    for start, header in _java_headers(text):
+        annotations = _java_annotations(header)
+        bare = header
+        while re.search(r"\([^()]*\)", bare):
+            bare = re.sub(r"\([^()]*\)", " ", bare)
+        cls = JAVA_CLASS.search(bare)
+        if cls:
+            names = {name for name, _ in annotations}
+            prefix = next((_java_mapping_path(args) for name, args in annotations if name == "RequestMapping"), None)
+            _, class_guards, class_public = _java_authorization(annotations)
+            controller = {"name": cls.group("name"), "active": bool(names & SPRING_CONTROLLERS),
+                          "prefix": prefix, "guards": class_guards, "public": class_public}
+            continue
+        if controller is None or not controller["active"]:
+            continue
+        mappings = [(name, args) for name, args in annotations if name in SPRING_MAPPINGS]
+        if not mappings:
+            continue
+        method_match = JAVA_METHOD_NAME.search(bare)
+        handler = method_match.group(1) if method_match else "handler"
+        own, method_guards, method_public = _java_authorization(annotations)
+        if own:
+            guards, public = method_guards, method_public
+        else:
+            guards, public = controller["guards"], controller["public"]
+        line = _line_of(text, start + len(header) - len(header.lstrip()))
+        for name, args in mappings:
+            path = _join_prefix(controller["prefix"], _java_mapping_path(args))
+            for method in _java_mapping_methods(name, args):
+                routes.append(_route("spring", method, path, handler, rel, line,
+                                     list(dict.fromkeys(guards)), f"{rel}:{controller['name']}", public))
+    return routes
+
+
 # --------------------------------------------------------------------------- Go (structural)
 
 GO_CALL = re.compile(
@@ -589,6 +769,8 @@ def audit_routes(scope, *, max_files=MAX_FILES):
 
     routes = []
     files_scanned = 0
+    budgeted_scanned = 0
+    java_scanned = 0
     manifest_entries = []
     skipped = {"binary": 0, "too-large": 0, "symlink": 0, "test-or-doc": 0, "generated-or-data": 0,
                "syntax-error": 0, "limit-reached": 0}
@@ -599,7 +781,7 @@ def audit_routes(scope, *, max_files=MAX_FILES):
         for filename in sorted(filenames):
             file_path = current_path / filename
             suffix = file_path.suffix.lower()
-            if suffix not in (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go"):
+            if suffix not in (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".java"):
                 continue
             if is_link(file_path):
                 skipped["symlink"] += 1
@@ -614,7 +796,12 @@ def audit_routes(scope, *, max_files=MAX_FILES):
             if surface == "generated-or-data":
                 skipped["generated-or-data"] += 1
                 continue
-            if files_scanned >= max_files:
+            # Java has its own budget so that a Java-heavy tree cannot push Python/JS files out of the shared scan.
+            if suffix == ".java":
+                if java_scanned >= max_files:
+                    skipped["limit-reached"] += 1
+                    continue
+            elif budgeted_scanned >= max_files:
                 skipped["limit-reached"] += 1
                 continue
             try:
@@ -629,6 +816,10 @@ def audit_routes(scope, *, max_files=MAX_FILES):
                 skipped["binary"] += 1
                 continue
             files_scanned += 1
+            if suffix == ".java":
+                java_scanned += 1
+            else:
+                budgeted_scanned += 1
             manifest_entries.append(f"{rel}:{hashlib.sha256(raw).hexdigest()}")
             text = raw.decode("utf-8", "replace")
             try:
@@ -636,6 +827,8 @@ def audit_routes(scope, *, max_files=MAX_FILES):
                     routes.extend(_python_routes(ast.parse(text), rel))
                 elif suffix == ".go":
                     routes.extend(_go_routes(text, rel))
+                elif suffix == ".java":
+                    routes.extend(_java_routes(text, rel))
                 else:
                     routes.extend(_js_routes(text, rel))
             except SyntaxError:
@@ -703,10 +896,12 @@ def audit_routes(scope, *, max_files=MAX_FILES):
         "public_by_convention_skipped": public_by_convention,
         "routes": [{k: v for k, v in r.items() if not k.startswith("_")} for r in routes[:MAX_ROUTES]],
         "findings": findings,
-        "basis": "Deterministic route-table extraction (Python via ast; Express/NestJS/Next.js and Go structurally) and "
-                 "neighbour-difference auth-gap detection. A finding names a route whose same-router siblings are "
-                 "guarded; it is a review candidate, not confirmed exploitability. Cross-file router prefixes and "
-                 "global middleware ordering are not resolved, so pair with call-chain or authorized replay testing.",
+        "basis": "Deterministic route-table extraction (Python via ast; Express/NestJS/Next.js, Go and Spring/Java "
+                 "structurally) and neighbour-difference auth-gap detection. A finding names a route whose same-router "
+                 "siblings are guarded; it is a review candidate, not confirmed exploitability. Cross-file router "
+                 "prefixes and global middleware ordering are not resolved, so pair with call-chain or authorized "
+                 "replay testing. Spring SecurityFilterChain (HttpSecurity) rules are not evaluated, so an unguarded "
+                 "Spring route is a candidate to confirm, not a confirmed gap.",
     }
 
 
