@@ -17,6 +17,7 @@ import re
 import tomllib
 from pathlib import Path
 
+from . import scope_walk
 from . import crypto_inventory, finding, skill_audit
 from .inputs import is_link, read_scoped
 
@@ -367,8 +368,11 @@ def _package_pin(command, args):
     return runner, "unpinned"
 
 
-def _secret_findings(server, label):
-    """Keys whose values are literal credentials. Only key names are reported."""
+def _literal_value_locations(server, label):
+    """Where a literal value that looks like a credential sits ("env.API_KEY", "headers.Authorization", "args[3]", "url").
+
+    Only these location labels leave this function; the values are read to decide, never returned.
+    """
     keys = []
     for key, value in server["env"].items():
         if not isinstance(value, str):
@@ -541,7 +545,7 @@ def _review_servers(report, data, kind, rel, text):
         scheme, host = _remote_host(server["url"])
         signature = (f"{server['transport']}:{server['url']}" if server["url"]
                      else f"{server['transport']}:{server['command']} {' '.join(str(a) for a in server['args'])}")
-        secrets = _secret_findings(server, name)
+        flagged_fields = _literal_value_locations(server, name)
         inventory.append({
             "path": rel, "name": name[:120], "transport": server["transport"][:20], "runner": runner,
             "pin": pin, "remote": bool(server["url"]), "disabled": server["disabled"],
@@ -549,7 +553,7 @@ def _review_servers(report, data, kind, rel, text):
             "fingerprint": _fingerprint({"signature": signature, "env_keys": sorted(map(str, server["env"]))}),
             "_signature": hashlib.sha256(signature.encode("utf-8")).hexdigest()[:16],
         })
-        for key in secrets:
+        for key in flagged_fields:
             report.add("hardcoded-secret", rel, line, f"{name}: {key}")
         if pin == "unpinned":
             report.add("mcp-unpinned-package", rel, line, f"{name} ({runner})")
@@ -596,7 +600,7 @@ def audit_agent_config(scope, *, baseline=None, max_files=MAX_FILES):
     report = _Report()
     files, hooks_inventory, servers = [], [], []
     skipped = {"symlink": 0, "too-large": 0, "unparsed": 0, "limit-reached": 0}
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
+    for current, dirnames, filenames in scope_walk.walk(root):
         current_path = Path(current)
         dirnames[:] = sorted(d for d in dirnames if d not in crypto_inventory.SKIP_DIRS and not is_link(current_path / d))
         for filename in sorted(filenames):

@@ -8,7 +8,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (__version__, agent_config, crypto_inventory, discover, dockerfile, finding, host_evidence, manifests,
+from . import scope_walk
+from . import (__version__, agent_config, compose, edge_config, manual_findings, crypto_inventory, discover, dockerfile, finding, host_evidence, manifests,
                route_audit, risk_exceptions, sigma_check, skill_audit, taint_slice)
 from .inputs import is_link, read_bounded, read_scoped
 
@@ -37,7 +38,7 @@ def _file_manifest(root, prefix=""):
     """Relative path -> SHA-256 for the source and configuration files under the scope."""
     files = {}
     truncated = False
-    for current, dirnames, filenames in os.walk(root, followlinks=False):
+    for current, dirnames, filenames in scope_walk.walk(root):
         current_path = Path(current)
         dirnames[:] = sorted(d for d in dirnames if d not in crypto_inventory.SKIP_DIRS and not is_link(current_path / d))
         for name in sorted(filenames):
@@ -111,7 +112,8 @@ def _routes(collector, report):
             "route-audit", category, f["severity"], (f["method"], f["path"], collector.p(f["file"])),
             cwe=f["cwe"], path=collector.p(f["file"]), line=f["line"], title_detail=f"{f['method']} {f['path']}",
             detail={"guarded_sibling": f"{sibling.get('method', '')} {sibling.get('path', '')}".strip() or None,
-                    "object_scoped": f["object_scoped"]})
+                    "object_scoped": f["object_scoped"], "confidence": f.get("confidence"),
+                    "identity_read": f.get("identity_read"), "guidance": f.get("guidance")})
 
 
 def _crypto(collector, report):
@@ -168,6 +170,20 @@ def _dockerfiles(collector, report):
             detail={"rule": f["rule"], "guidance": f["guidance"]})
 
 
+def _as_of_date(value):
+    """The exceptions/EOL reference date as YYYY-MM-DD, or None for today."""
+    if not value:
+        return None
+    return str(value)[:10]
+
+
+def _rule_findings(collector, analyzer, report, key, subject):
+    for f in report["findings"]:
+        collector.add(
+            analyzer, f"{analyzer}-{f['rule']}", f["severity"], key(f), cwe=f["cwe"], path=collector.p(f["path"]),
+            line=f["line"], title_detail=subject(f), detail={"rule": f["rule"], "guidance": f["guidance"]})
+
+
 def _skills(collector, report, parsed=frozenset()):
     for f in report["findings"]:
         if f["path"] in parsed and f["signal"] in STRUCTURALLY_REVIEWED:
@@ -175,7 +191,9 @@ def _skills(collector, report, parsed=frozenset()):
         collector.add(
             "skill-audit", "agent-skill-supply-chain", f["severity"], (collector.p(f["path"]), f["signal"]),
             cwe=f["cwe"], path=collector.p(f["path"]), line=f["line"], title_detail=None,
-            detail={"signal": f["signal"], "guidance": f["guidance"]})
+            detail={"signal": f["signal"], "guidance": f["guidance"],
+                    **({"context": f["context"]} if f.get("context") else {}),
+                    **({"mirrored_in": [collector.p(m) for m in f["mirrored_in"]]} if f.get("mirrored_in") else {})})
 
 
 def _agent_config(collector, report):
@@ -229,17 +247,19 @@ def path_prefix(value):
 
 
 LIMITS = {
+    "max_skill_files": skill_audit.MAX_FILES,
     "max_manifest_files": manifests.MAX_FILES,
     "max_skill_file_kb": skill_audit.MAX_BYTES // 1024,
     "max_dockerfiles": dockerfile.MAX_FILES,
 }
 
 
-APP_ANALYZERS = frozenset({"route-audit", "taint-slice", "crypto-inventory", "review-manifests", "sigma-check"})
+APP_ANALYZERS = frozenset({"route-audit", "taint-slice", "crypto-inventory", "review-manifests", "sigma-check",
+                           "dockerfile", "compose", "edge-config"})
 
 
 def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None, prefix="",
-           limits=None, harness_only=False, host_reports=()):
+           limits=None, harness_only=False, host_reports=(), guards=(), include_ignored=False):
     """Run the static analyzers on `scope` and return one normalized assessment.
 
     `exceptions` is an `exceptions@1` document of accepted risks; matching findings stay listed but leave
@@ -247,7 +267,21 @@ def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=No
     root: finding paths and IDs then match a whole-repository scan, so exceptions survive a per-part scan.
     `limits` overrides the caps in LIMITS; the assessment records each analyzer limit that was reached.
     `harness_only` runs only agent-config and skill-audit (used for the repository root in `assess_split`).
+    `guards` names project authorization helpers for route-audit, on top of the ones it learns from the code.
+    Paths the repository's `.gitignore` excludes are not analyzed; they are listed under `local_only`.
+    `include_ignored` analyzes them as well.
     """
+    with scope_walk.respect_gitignore(not include_ignored):
+        result = _assess(scope, name=name, revision=revision, scanner_exports=scanner_exports, exceptions=exceptions,
+                         as_of=as_of, prefix=prefix, limits=limits, harness_only=harness_only,
+                         host_reports=host_reports, guards=guards)
+    if not include_ignored and not harness_only:
+        result["local_only"] = scope_walk.local_only(scope, skip_dirs=crypto_inventory.SKIP_DIRS)
+    return result
+
+
+def _assess(scope, *, name, revision, scanner_exports, exceptions, as_of, prefix, limits, harness_only,
+            host_reports, guards):
     entries = risk_exceptions.load(exceptions, as_of=as_of) if exceptions is not None else None
     root = Path(scope)
     if is_link(root) or not root.is_dir():
@@ -273,7 +307,7 @@ def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=No
     profile = discover.discover_repository(root)
     record("discover", profile)
     if not harness_only:
-        routes = route_audit.audit_routes(root)
+        routes = route_audit.audit_routes(root, guards=guards)
         record("route-audit", routes)
         _routes(collector, routes)
         taint = taint_slice.slice_repository(root)
@@ -285,15 +319,26 @@ def assess(scope, *, name=None, revision=None, scanner_exports=(), exceptions=No
         k8s = manifests.review_directory(root, max_files=caps["max_manifest_files"])
         record("review-manifests", k8s, "files_read")
         _manifests(collector, k8s)
-        docker = dockerfile.audit_directory(root, max_files=caps["max_dockerfiles"])
+        docker = dockerfile.audit_directory(root, max_files=caps["max_dockerfiles"], as_of=_as_of_date(as_of))
         record("dockerfile", docker)
         _dockerfiles(collector, docker)
+        stack = compose.audit_directory(root)
+        if stack["files_scanned"] or stack["files_skipped"]:
+            record("compose", stack)
+            _rule_findings(collector, "compose", stack, lambda f: (f["path"], f["service"], f["rule"]),
+                           subject=lambda f: f"{f['service']}: {f['observed']}")
+        edge = edge_config.audit_directory(root)
+        if edge["files_scanned"] or edge["files_skipped"]:
+            record("edge-config", edge)
+            _rule_findings(collector, "edge-config", edge, lambda f: (f["path"], f["rule"], f["observed"]),
+                           subject=lambda f: f["observed"])
     harness = agent_config.audit_agent_config(root)
     if harness["files_scanned"] or harness["files_skipped"]:
         record("agent-config", harness)
         _agent_config(collector, harness)
     agent_paths = _agent_config_paths(root)
-    skills = (skill_audit.audit_skills_directory(root, only=agent_paths, max_file_bytes=caps["max_skill_file_kb"] * 1024)
+    skills = (skill_audit.audit_skills_directory(root, only=agent_paths, max_files=caps["max_skill_files"],
+                                                 max_file_bytes=caps["max_skill_file_kb"] * 1024)
               if agent_paths else None)
     if skills is not None:
         record("skill-audit", skills)
@@ -367,7 +412,7 @@ def split_parts(root, specs):
 
 
 def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), exceptions=None, as_of=None,
-                 limits=None, host_reports=()):
+                 limits=None, host_reports=(), guards=(), include_ignored=False):
     """Assess each part of a monorepo on its own and merge the results into one assessment.
 
     Each part keeps the analyzer limits to itself, so one large app cannot make the whole run incomplete.
@@ -379,8 +424,13 @@ def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), 
     if is_link(root) or not root.is_dir():
         raise ValueError("The declared scope must be a real directory")
     parts = split_parts(root, specs)
-    runs = [(part, assess(root / part, prefix=part, limits=limits)) for part in parts]
-    runs.append((ROOT_PART, assess(root, harness_only=True, limits=limits)))
+    # Guard helpers often live in a shared package (packages/auth) while the routes live in an app, so learn
+    # them across the whole repository once and give every part the full set.
+    with scope_walk.respect_gitignore(not include_ignored):
+        shared_guards = route_audit.learn_guard_names(root, guards=guards)
+    runs = [(part, assess(root / part, prefix=part, limits=limits, guards=shared_guards,
+                          include_ignored=include_ignored)) for part in parts]
+    runs.append((ROOT_PART, assess(root, harness_only=True, limits=limits, include_ignored=include_ignored)))
     findings, seen, analyzers, stacks = [], set(), [], set()
     for part, report in runs:
         stacks.update(report["target"]["stacks"])
@@ -426,6 +476,8 @@ def assess_split(scope, specs, *, name=None, revision=None, scanner_exports=(), 
         "basis": "Static analysis of each declared part of the repository, merged. Findings are review candidates "
                  "with a location; they do not prove that an attack succeeds against a running system.",
     }
+    if not include_ignored:
+        result["local_only"] = scope_walk.local_only(root, skip_dirs=crypto_inventory.SKIP_DIRS)
     if exception_block is not None:
         result["exceptions"] = exception_block
     return result
@@ -493,12 +545,16 @@ def _incomplete_analyzers(before, after):
     return sorted(rows.values(), key=lambda r: (r["analyzer"], r["part"] or ""))
 
 
-def compare(before, after):
+def compare(before, after, manual=None):
     """Match finding IDs across runs and check the file evidence for each closure.
 
     Completeness is judged per analyzer: an analyzer that stopped at a limit only limits the closures of its
     own findings. An incomplete `discover` or `review-manifests` run that produced no finding no longer hides
     the fixes the other analyzers can confirm.
+
+    `manual` is a manual-findings@1 document: fixes a reviewer confirmed outside what the analyzers see.
+    They are reported as reviewer-attested next to the analyzer-verified closures, and `combined` gives the
+    rate over both, so a review whose real fixes were manual no longer reads as 0%.
     """
     for label, data in (("before", before), ("after", after)):
         if data.get("schema") != SCHEMA:
@@ -578,6 +634,23 @@ def compare(before, after):
         verification = {"state": "verified", "reasons": []}
     verification.update({"actionable_before": actionable_before, "comparable": comparable_before,
                          "not_verifiable": actionable_before - comparable_before})
+    manual_block = combined = None
+    if manual is not None:
+        manual_block = dict(manual_findings.summarize(manual), findings=manual["findings"])
+        counts_m = manual_block["counts"]
+        considered = counts_m["fixed"] + counts_m["open"]
+        denominator = (comparable_before or 0) + considered
+        combined = {
+            "fix_rate": round(100 * (actionable_fixed + counts_m["fixed"]) / denominator, 1) if denominator else None,
+            "verified_by_analyzers": actionable_fixed,
+            "attested_by_reviewer": counts_m["fixed"],
+            "attested_without_evidence": manual_block["fixed_without_evidence"],
+            "open": (comparable_before - actionable_fixed if comparable_before else 0) + counts_m["open"],
+            "accepted_by_owner": counts_m["accepted"] + counts_m["wont-fix"],
+            "basis": "Analyzer-verified closures require the finding to disappear and its file hash to change; "
+                     "reviewer-attested fixes come from the manual ledger and are not re-checked by the tool. "
+                     "Owner-accepted items are left out of the denominator.",
+        }
     return {
         "schema": COMPARE_SCHEMA,
         "generated_at": _now(),
@@ -592,6 +665,7 @@ def compare(before, after):
         "accepted_risk": sum(1 for f in after["findings"] if risk_exceptions.accepted(f)),
         "fix_rate": round(100 * actionable_fixed / comparable_before, 1) if comparable_before else None,
         "verification": verification,
+        **({"manual": manual_block, "combined": combined} if manual_block is not None else {}),
         "incomplete_analyzers": incomplete,
         "by_severity": {"before": by_severity(before["findings"]), "fixed": by_severity(confirmed),
                         "open": by_severity(still_open), "new": by_severity(new)},
