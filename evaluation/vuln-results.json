@@ -43,7 +43,7 @@
   "taint_slice": {
     "tp": 6,
     "fp": 0,
-    "tn": 4,
+    "tn": 6,
     "fn": 0,
     "precision_pct": 100.0,
     "recall_pct": 100.0,
@@ -55,6 +55,16 @@
       },
       {
         "id": "python-parameterized-sql-clean",
+        "expected": false,
+        "predicted": false
+      },
+      {
+        "id": "python-sqlalchemy-core-bound-clean",
+        "expected": false,
+        "predicted": false
+      },
+      {
+        "id": "python-name-collision-ambiguous-receiver-clean",
         "expected": false,
         "predicted": false
       },

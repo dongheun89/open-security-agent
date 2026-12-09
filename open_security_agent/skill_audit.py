@@ -128,10 +128,25 @@ STAGED_EXEC_RE = re.compile(
 )
 
 
+LOCAL_DEV_TOOLS = frozenset({
+    "tsc", "tsx", "ts-node", "eslint", "prettier", "biome", "jest", "vitest", "mocha", "nyc",
+    "next", "vite", "webpack", "rollup", "esbuild", "swc", "babel", "parcel", "turbo", "nx",
+    "nest", "ng", "remix", "astro", "expo", "react-scripts", "vue-cli-service", "svelte-kit",
+    "playwright", "cypress", "storybook", "tailwindcss", "postcss", "nodemon", "concurrently",
+    "rimraf", "cross-env", "husky", "lint-staged", "prisma", "drizzle-kit", "knex", "gulp",
+    "grunt", "serve", "http-server", "tsup", "changeset",
+})
+
+
 def _has_unpinned_runner(line):
     for match in NPX_RE.finditer(line):
         pkg, ver = match.group(1), match.group(2)
         if pkg.startswith("-"):
+            continue
+        if not ver and pkg.lower() in LOCAL_DEV_TOOLS:
+            # `npx tsc`/`npx eslint`/`npx next` run a tool already present as a local devDependency;
+            # npx prefers the installed binary, so in a project this is a build step, not a remote fetch.
+            # A scoped package, a versioned/`@latest` spec, or any other name still reports.
             continue
         if not ver or not PINNED_VER_RE.fullmatch(ver):
             return True

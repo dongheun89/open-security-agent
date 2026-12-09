@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.16.0 (2026-12-08)
+
+Changes driven by a second production pilot, where 84% of the findings on the first pass were false
+and the dataflow analysis went silently incomplete.
+
+### Fixed
+
+- `taint-slice` no longer fabricates a chain into every like-named function when a method is called on a receiver it cannot resolve to a known class or an imported module. A generic verb such as `self.service.executar(x)` or `self.repo.encerrar(x)` is followed only to a definition in the same file, or to a single unambiguous definition elsewhere; when several modules define that name it is not followed at all. On the pilot this was the whole of the `sql-injection` false positives (50 of 77 findings): generic verbs resolved into unrelated modules that happened to reach a SQL or Redis call.
+- `taint-slice` treats a SQLAlchemy Core/ORM statement object passed to `execute()` — `update(...).values(...)`, `insert(...).values(...).on_conflict_do_nothing()`, `select(...).where(...)` — as parameterized, because the driver binds its parameters. A raw string, f-string or `"..." + value` concatenation is still reported.
+- `taint-slice` records its own incompleteness in `limits_reached` (`analysis-budget>N`) when the work budget is exhausted, instead of returning `complete: false` with nothing to explain it. The pilot's run declared the assessment incomplete only for a `discover` sink-listing cap while the dataflow had quietly stopped; now each analyzer that stops names why.
+- `skill-audit` does not flag `npx` of a local build tool (`tsc`, `eslint`, `prettier`, `next`, `vite`, `jest`, `playwright`, `prisma` and other common devDependencies) as an unpinned remote runner: `npx` prefers the installed binary, so in a project these are build steps, not remote fetches. A scoped package (`npx @scope/pkg`), a versioned or `@latest` spec, or any other name still reports. This removed the 11 `npx` false positives the pilot saw.
+- `crypto-inventory` classifies AI-agent instruction directories (`.codex/`, `.claude/`, `.cursor/`, `.gemini/`, `.opencode/` and peers) as a documentation surface, so the prose in an auditor agent's own instructions no longer raises crypto-misuse signals. The pilot flagged `tls-verification-disabled` from an agent file that merely describes the thing it is told to detect.
+
+### Notes
+
+These fixes target the two documented false-positive root causes (method name collision and SQLAlchemy bound parameters) and the silent incompleteness from the second pilot; they do not claim to remove every possible false positive. The benchmark gains two negative taint cases (SQLAlchemy Core bound parameters and an ambiguous-receiver name collision) as regression guards. 322 tests.
+
+
 ## 0.15.0 (2026-12-08)
 
 ### Fixed

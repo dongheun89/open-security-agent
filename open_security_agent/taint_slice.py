@@ -78,6 +78,25 @@ def _covers(label, category):
 
 
 PARAMETERIZED_SQL = frozenset({"execute", "executemany", "exec_driver_sql"})
+SA_BUILDERS = frozenset({"select", "update", "insert", "delete", "values", "where",
+                        "filter", "filter_by", "returning", "on_conflict_do_nothing",
+                        "on_conflict_do_update"})
+
+
+def _is_query_builder(node):
+    """True when the expression is a SQLAlchemy Core/ORM statement object, e.g.
+    ``update(Model).where(...).values(...)`` or ``select(...).where(...)``. Its parameters are
+    bound by the driver, so the request value that reached it is not raw SQL text. A plain string,
+    f-string, name or ``"..." + x`` concatenation is not a builder and stays a raw-SQL candidate."""
+    cursor, seen = node, 0
+    while isinstance(cursor, ast.Call) and seen < 16:
+        seen += 1
+        func = cursor.func
+        tail = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+        if tail in SA_BUILDERS:
+            return True
+        cursor = func.value if isinstance(func, ast.Attribute) else None
+    return False
 LDAP_RECEIVER = re.compile(r"ldap|conn|connection|directory|\bdc\b|ad_?conn")
 
 
@@ -139,7 +158,8 @@ def _sink(call):
     kw = {k.arg: k.value for k in call.keywords if k.arg}
     first = args[:1] or [kw[k] for k in ("sql", "statement", "query", "url", "args", "cmd", "path", "file", "source") if k in kw][:1]
     if last in PARAMETERIZED_SQL or name.endswith((".raw", ".extra")) or last in ("text", "RawSQL") and "sql" in name.lower():
-        if last in PARAMETERIZED_SQL and (len(args) > 1 or "parameters" in kw or "params" in kw):
+        bound = len(args) > 1 or "parameters" in kw or "params" in kw
+        if last in PARAMETERIZED_SQL and (bound or (first and _is_query_builder(first[0]))):
             return ("sql-injection", first, "parameterized")
         return ("sql-injection", first, None)
     if name in ("os.system", "os.popen", "commands.getoutput", "subprocess.getoutput", "subprocess.getstatusoutput"):
@@ -257,6 +277,17 @@ class _Index:
                 scoped = [entry for entry in self.functions.get(last, []) if entry[0] == target_file]
                 if scoped:
                     return scoped
+            matches = self.functions.get(last, [])
+            same_file = [entry for entry in matches if rel is not None and entry[0] == rel]
+            if same_file:
+                return same_file
+            if len(matches) > 1:
+                # An attribute call whose receiver resolves to no known class or imported module, and
+                # whose bare method name is defined in several modules, must not fabricate a chain into
+                # all of them: this was the source of phantom SQL flows on generic verbs like
+                # `executar`/`encerrar`. A single unambiguous definition is still followed.
+                return []
+            return matches
         return self.functions.get(last, [])
 
 
@@ -917,6 +948,8 @@ def slice_repository(scope, *, max_files=MAX_FILES):
         "schema": SCHEMA,
         "manifest_sha256": hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest(),
         "complete": not (skipped["limit-reached"] or analyzer.truncated),
+        "limits_reached": ([f"analysis-budget>{MAX_WORK}"] if analyzer.truncated else [])
+        + (["files"] if skipped["limit-reached"] else []),
         "analysis_budget_exhausted": analyzer.truncated,
         "files_scanned": files_scanned,
         "files_skipped": {k: v for k, v in skipped.items() if v},
